@@ -1,0 +1,301 @@
+/* Casos de prueba de los cálculos de MyFinance.
+   Este archivo corre ADENTRO de la app (lo carga correr.js), así usa las mismas funciones y el mismo estado S.
+   Cada caso arranca con datos inventados (fresh), con "hoy" fijo en el 15/11/2026 a las 12:00, y no guarda nada.
+   Tipo de cambio de prueba: 1 USD = Bs 10 (así los montos son fáciles de seguir). */
+(function () {
+  // Nada de lo que pase acá se guarda, sincroniza ni busca en internet
+  save = () => {};
+  syncPriceHistory = () => {};
+  refreshAll = async () => {};
+
+  const RealDate = Date;
+  function setNow(iso) {
+    const t = RealDate.parse(iso);
+    window.Date = class extends RealDate {
+      constructor(...a) { if (a.length) super(...a); else super(t); }
+      static now() { return t; }
+    };
+  }
+  const realNow = () => { window.Date = RealDate; };
+  const HOY = '2026-11-15T12:00:00';
+
+  const acc = (id, name, currency, balance, type = 'banco') => ({ id, name, type, institution: '', currency, balance, apy: 0, apySource: 'manual', apyOffset: 0, apyAccrue: false });
+  function fresh() {
+    S = migrate(defaultState());
+    S.accounts = [acc('bs', 'Banco', 'BOB', 20000), acc('ef', 'Efectivo', 'BOB', 2000, 'efectivo'), acc('us', 'Dólares', 'USD', 0)];
+    S.settings.localCurrency = 'BOB';
+    S.settings.rates = { USD: 1, BOB: 10 };
+    S.settings.saveRate = 10;
+    S.rateLog = [];
+    for (const k of ['recurring', 'transactions', 'scheduled', 'loans', 'goals', 'holdings', 'customCats']) S[k] = [];
+    delete S.catKind;
+  }
+  let n = 0;
+  const tx = (o) => { const t = { id: `t${++n}`, created: `${o.date}T10:00:00Z`, time: '10:00', accountId: 'bs', note: o.category || '', ...o }; S.transactions.push(t); return t; };
+  const rec = (o) => { const r = { id: `r${++n}`, currency: 'BOB', accountId: 'bs', startMonth: '2026-01', sure: true, ...o }; S.recurring.push(r); return r; };
+
+  // Base de casi todos los casos: sueldo Bs 10.000 (ya entró), alquiler Bs 3.000 (pagado), internet Bs 300 (falta, día 20)
+  function base() {
+    fresh();
+    const sueldo = rec({ type: 'ingreso', name: 'Sueldo', amount: 10000, category: 'Sueldo', day: 5 });
+    const alq = rec({ type: 'gasto', name: 'Alquiler', amount: 3000, category: 'Vivienda / alquiler', day: 10 });
+    const net = rec({ type: 'gasto', name: 'Internet', amount: 300, category: 'Servicios', day: 20 });
+    tx({ type: 'ingreso', date: '2026-11-05', amount: 10000, category: 'Sueldo', recurringId: sueldo.id });
+    tx({ type: 'gasto', date: '2026-11-10', amount: 3000, category: 'Vivienda / alquiler', recurringId: alq.id });
+    return { sueldo, alq, net };
+  }
+
+  // Comparaciones (los números se comparan con 1 centavo de tolerancia)
+  function eq(actual, expected, what) {
+    const ok = typeof expected === 'number' ? Math.abs(Number(actual) - expected) < 0.01 : JSON.stringify(actual) === JSON.stringify(expected);
+    if (!ok) throw new Error(`${what}: se esperaba ${JSON.stringify(expected)} y dio ${JSON.stringify(actual)}`);
+  }
+  function yes(cond, what) { if (!cond) throw new Error(what); }
+
+  const casos = [];
+  const caso = (grupo, nombre, fn) => casos.push({ grupo, nombre, fn });
+  const usd = (bs) => bs / 10;
+
+  /* ---------------- Hoy podés gastar ---------------- */
+  const G1 = 'Hoy podés gastar';
+  caso(G1, 'Descuenta fijos (pagados y pendientes) y el ahorro de lo que entra', () => {
+    base();
+    const p = spendPlan();
+    eq(p.income, usd(10000), 'Lo que entra');
+    eq(p.fixed, usd(3000 + 300), 'Fijos');
+    eq(p.save, usd(1000), 'Ahorro (10%)');
+    eq(p.budget, usd(10000 - 3300 - 1000), 'Para gastos variables');
+    eq(p.reserved, usd(300), 'Separado para pagos pendientes (sólo internet)');
+  });
+  caso(G1, 'Reparte lo que queda entre los días que faltan (incluido hoy)', () => {
+    base();
+    tx({ type: 'gasto', date: '2026-11-03', amount: 500, category: 'Supermercado' });
+    tx({ type: 'gasto', date: '2026-11-15', amount: 200, category: 'Comida y salidas' });
+    const p = spendPlan();
+    eq(p.daysLeft, 16, 'Días que quedan (15 al 30)');
+    eq(p.spentBefore, usd(500), 'Gastado antes de hoy');
+    eq(p.spentToday, usd(200), 'Gastado hoy');
+    eq(p.perDay, (usd(5700) - usd(500)) / 16, 'Por día');
+    eq(p.todayLeft, (usd(5700) - usd(500)) / 16 - usd(200), 'Hoy podés gastar');
+    eq(p.monthLeft, usd(5700 - 700), 'Lo que queda del mes');
+  });
+  caso(G1, 'Los fijos, programados, inversiones y transferencias no cuentan como gasto variable', () => {
+    base();
+    tx({ type: 'gasto', date: '2026-11-04', amount: 100, category: 'Otros gastos', scheduledId: 'sX' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 900, category: 'Compra de inversión', investment: true });
+    tx({ type: 'transferencia', date: '2026-11-04', amount: 400, accountId: 'bs', toAccountId: 'ef' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 50, category: 'Transporte' });
+    eq(spendPlan().spentBefore, usd(50), 'Sólo el transporte es gasto variable');
+  });
+  caso(G1, 'Un programado de este mes se descuenta; uno de otro mes, no', () => {
+    base();
+    S.scheduled.push({ id: 's1', created: '2026-11-01', name: 'Matrícula', date: '2026-11-25', amount: 400, currency: 'BOB', accountId: 'bs', category: 'Educación' });
+    S.scheduled.push({ id: 's2', created: '2026-11-01', name: 'Trámite', date: '2026-12-10', amount: 900, currency: 'BOB', accountId: 'bs', category: 'Otros gastos' });
+    const p = spendPlan();
+    eq(p.sched, usd(400), 'Programados del mes');
+    eq(p.budget, usd(10000 - 3300 - 1000 - 400), 'Para gastos variables');
+  });
+  caso(G1, 'Un ingreso "a veces" no se cuenta hasta que entra (salvo que lo prendas)', () => {
+    base();
+    const extra = rec({ type: 'ingreso', name: 'Trabajo ocasional', amount: 2000, category: 'Freelance', day: 20, sure: false });
+    eq(spendPlan().income, usd(10000), 'Sin contar el ingreso a veces');
+    extra.countInPlan = true;
+    eq(spendPlan().income, usd(12000), 'Prendido a mano');
+  });
+  caso(G1, 'Un fijo semanal cuenta sólo las veces que faltan en el mes', () => {
+    base();
+    // Jueves de noviembre 2026: 5, 12, 19 y 26. Hoy es 15: faltan el 19 y el 26
+    rec({ type: 'gasto', name: 'Cuota semanal', amount: 50, category: 'Otros gastos', freq: 'semanal', weekday: 4, startDate: '2026-01-01', day: null });
+    eq(spendPlan().fixed, usd(3300 + 100), 'Fijos con 2 semanas pendientes');
+  });
+
+  /* ---------------- Facturas de un mes pagadas en otro ---------------- */
+  const G2 = 'Facturas de un mes pagadas en otro';
+  function luz() {
+    base();
+    // Luz: monto que cambia, la factura de cada mes se paga el 1 del mes siguiente
+    const r = rec({ type: 'gasto', name: 'Luz', amount: 250, category: 'Servicios', day: 1, variable: true, payNext: true, startMonth: '2026-09' });
+    tx({ type: 'gasto', date: '2026-10-01', amount: 240, category: 'Servicios', recurringId: r.id, forMonth: '2026-09' });
+    return r;
+  }
+  caso(G2, 'El pago queda como factura del mes anterior si esa sigue sin pagar', () => {
+    const r = luz();
+    eq(prevBillUnpaid(r, '2026-11'), '2026-10', 'Factura sin pagar');
+    const t = registerRecurring(r, { date: '2026-11-15', amount: 260 });
+    eq(t.forMonth, '2026-10', 'Mes de la factura');
+    eq(recurringTx(r, '2026-10')?.id, t.id, 'La factura de octubre quedó pagada');
+    eq(recurringTx(r, '2026-11') || null, null, 'La de noviembre sigue pendiente');
+  });
+  caso(G2, 'Ese pago no se descuenta otra vez del presupuesto de noviembre', () => {
+    const r = luz();
+    registerRecurring(r, { date: '2026-11-15', amount: 260 });
+    const p = spendPlan();
+    // Noviembre: alquiler pagado + internet + luz de noviembre pendiente (promedio de 240 y 260 = 250)
+    eq(p.fixed, usd(3300 + 250), 'Fijos de noviembre');
+    eq(p.items.fixed.filter((x) => x.state === 'late').length, 0, 'Sin facturas vencidas');
+  });
+  caso(G2, 'Pagos: la factura de octubre aparece pagada y la de noviembre como "el mes que viene"', () => {
+    const r = luz();
+    registerRecurring(r, { date: '2026-11-15', amount: 260 });
+    const list = payablesFor('2026-11');
+    eq(list.find((x) => x.key === `r|${r.id}|2026-10`)?.state, 'paid', 'Factura de octubre');
+    eq(list.find((x) => x.key === `r|${r.id}|2026-11`)?.state, 'next', 'Factura de noviembre');
+  });
+  caso(G2, 'Pagos: una factura del mes pasado que ya pagaste el mes pasado no vuelve a aparecer', () => {
+    const r = luz();
+    // La de octubre se pagó antes de tiempo, el 28 de octubre
+    tx({ type: 'gasto', date: '2026-10-28', amount: 250, category: 'Servicios', recurringId: r.id });
+    const list = payablesFor('2026-11');
+    eq(list.some((x) => x.key === `r|${r.id}|2026-10`), false, 'La factura de octubre no figura en noviembre');
+    eq(spendPlan().items.fixed.filter((x) => x.state === 'late').length, 0, 'Sin facturas vencidas');
+  });
+  caso(G2, 'Al editar la fecha de un pago sigue siendo la factura de su mes', () => {
+    const r = luz();
+    const t = registerRecurring(r, { date: '2026-11-15', amount: 260 });
+    const bm = movedPay(r, t, '2026-11-03');
+    t.date = '2026-11-03';
+    keepBill(t, bm);
+    eq(t.forMonth, '2026-10', 'Sigue siendo de octubre');
+  });
+
+  /* ---------------- Vencidos ---------------- */
+  const G3 = 'Vencidos';
+  caso(G3, 'Una factura del mes pasado vencida sin pagar queda separada este mes', () => {
+    const r = luz();
+    const p = spendPlan();
+    const late = p.items.fixed.filter((x) => x.state === 'late');
+    eq(late.length, 1, 'Facturas vencidas');
+    eq(late[0].usd, usd(240), 'Monto estimado (promedio de lo pagado)');
+    yes(late[0].name.includes('octubre'), `Dice de qué mes es (${late[0].name})`);
+    eq(p.reserved, usd(300 + 240 + 240), 'Separado: internet + luz de noviembre + luz de octubre');
+  });
+  function prestamo(pagos) {
+    base();
+    S.loans.push({ id: 'L1', dir: 'debo', person: 'Banco', amount: 6000, currency: 'BOB', date: '2026-08-15', cuotas: 6, rate: 0, firstDue: '2026-09-15', payments: pagos });
+  }
+  caso(G3, 'Una cuota de préstamo vencida sigue separada hasta pagarla', () => {
+    prestamo([{ id: 'p1', date: '2026-09-15', amount: 1000 }]);
+    const items = spendPlan().items.loans;
+    eq(items.map((x) => [x.state, Math.round(x.usd * 10)]), [['late', 1000], ['pend', 1000]], 'Cuota de octubre (vencida) y de noviembre');
+    eq(spendPlan().loanDue, usd(2000), 'Cuotas a separar');
+  });
+  caso(G3, 'Al pagar la cuota vencida, cuenta para su mes y queda sólo la de noviembre', () => {
+    prestamo([{ id: 'p1', date: '2026-09-15', amount: 1000 }, { id: 'p2', date: '2026-11-15', amount: 1000 }]);
+    const p = spendPlan();
+    eq(p.items.loans.filter((x) => x.state === 'late').length, 0, 'Sin cuotas vencidas');
+    eq(p.loanDue, usd(1000), 'Cuota de noviembre');
+  });
+  caso(G3, 'Un pago parcial de la cuota del mes separa sólo lo que falta', () => {
+    prestamo([{ id: 'p1', date: '2026-09-15', amount: 1000 }, { id: 'p2', date: '2026-11-10', amount: 1000 }, { id: 'p3', date: '2026-11-12', amount: 300 }]);
+    const p = spendPlan();
+    eq(p.loanDue, usd(1000), 'Cuota de noviembre (300 pagado + 700 que falta)');
+    eq(p.reserved, usd(300 + 700), 'Separado: internet + lo que falta de la cuota');
+  });
+  caso(G3, 'Un programado vencido de un mes anterior sigue separado', () => {
+    base();
+    S.scheduled.push({ id: 's1', created: '2026-10-01', name: 'Trámite', date: '2026-10-20', amount: 400, currency: 'BOB', accountId: 'bs', category: 'Otros gastos' });
+    const late = spendPlan().items.sched.filter((x) => x.state === 'late');
+    eq(late.length, 1, 'Programados vencidos');
+    eq(spendPlan().sched, usd(400), 'Separado');
+  });
+
+  /* ---------------- Compras P2P ---------------- */
+  const G4 = 'Compras y ventas P2P';
+  const usdt = () => ({ id: 'h1', symbol: 'USDT', name: 'Tether', assetType: 'cripto', quantity: 0, avgCost: 0, price: 1, trades: [] });
+  caso(G4, 'Con el total en Bs se descuenta exactamente eso y se guarda el tipo de cambio', () => {
+    fresh();
+    const f = tradeTxFields(usdt(), { side: 'compra', date: '2026-11-15', qty: 100, price: 1, fee: 0, local: { amount: 1050, cur: 'BOB' } }, S.accounts[0]);
+    eq(f.amount, 1050, 'Monto descontado');
+    eq(f.type, 'gasto', 'Tipo');
+    eq(f.fxRate, 10.5, 'Tipo de cambio guardado');
+    yes(f.note.includes('Bs 10,50 por USDT'), `El detalle muestra el tipo de cambio (${f.note})`);
+  });
+  caso(G4, 'Sin el total en Bs se convierte al tipo de cambio de la app (como antes)', () => {
+    fresh();
+    const f = tradeTxFields(usdt(), { side: 'compra', date: '2026-11-15', qty: 100, price: 1, fee: 0 }, S.accounts[0]);
+    eq(f.amount, 1000, 'Monto al tipo de cambio de la app');
+    eq(f.fxRate ?? null, null, 'Sin tipo de cambio propio');
+  });
+  caso(G4, 'Una venta acredita lo recibido; la comisión se resta en dólares', () => {
+    fresh();
+    eq(tradeUSD({ side: 'venta', qty: 50, price: 1, fee: 1 }), 49, 'Dólares netos de la venta');
+    const f = tradeTxFields(usdt(), { side: 'venta', date: '2026-11-15', qty: 50, price: 1, fee: 1, local: { amount: 520, cur: 'BOB' } }, S.accounts[0]);
+    eq([f.type, f.amount], ['ingreso', 520], 'Entra lo recibido');
+  });
+  caso(G4, 'El total en Bs no se usa si la cuenta es de otra moneda', () => {
+    fresh();
+    const f = tradeTxFields(usdt(), { side: 'compra', date: '2026-11-15', qty: 100, price: 1, fee: 0, local: { amount: 1050, cur: 'BOB' } }, S.accounts[2]);
+    eq(f.amount, 100, 'Cuenta en dólares: 100 USD');
+  });
+  caso(G4, 'Promedio de compra: cuenta compras P2P y pases de Bs a dólares', () => {
+    fresh();
+    const h = usdt();
+    h.trades.push({ id: 'a', date: '2026-11-01', side: 'compra', qty: 100, price: 1, fee: 0, local: { amount: 1050, cur: 'BOB' } });
+    S.holdings.push(h);
+    tx({ type: 'transferencia', date: '2026-11-10', amount: 515, accountId: 'bs', toAccountId: 'us', toAmount: 50 });
+    const buys = dollarDeals().filter((d) => d.side === 'compra');
+    eq(buys.length, 2, 'Compras');
+    eq(buys.reduce((s, d) => s + d.local, 0) / buys.reduce((s, d) => s + d.usd, 0), 1565 / 150, 'Promedio Bs por dólar');
+  });
+
+  /* ---------------- Regla 50/30/20 y tipos de gasto ---------------- */
+  const G5 = 'Regla 50/30/20 y tipos de gasto';
+  caso(G5, 'Necesidad o gusto: la lista de siempre y lo que cambies', () => {
+    fresh();
+    eq([isNeed('Supermercado'), isNeed('Ocio'), isNeed('Mascotas')], [true, false, false], 'Por defecto');
+    S.catKind = { map: { Ocio: 'need', Supermercado: 'want' }, u: '2026-11-15T00:00:00Z' };
+    eq([isNeed('Supermercado'), isNeed('Ocio')], [false, true], 'Cambiado a mano');
+  });
+  caso(G5, 'Necesidades + gustos = gasto total, y ahorro = lo que entra − lo que gastás', () => {
+    base();
+    tx({ type: 'gasto', date: '2026-11-03', amount: 1500, category: 'Supermercado' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 800, category: 'Ocio' });
+    S.settings.anPeriod = 1;
+    const a = analyze(1, S.transactions);
+    const needs = a.byCat.filter(([c]) => isNeed(c)).reduce((s, [, v]) => s + v, 0);
+    const wants = a.byCat.filter(([c]) => !isNeed(c)).reduce((s, [, v]) => s + v, 0);
+    eq(needs, usd(3000 + 1500), 'Necesidades (alquiler + súper)');
+    eq(wants, usd(800), 'Gustos (ocio)');
+    eq(needs + wants, a.expense, 'Suman el gasto total');
+    eq(a.saving, usd(10000 - 5300), 'Ahorro');
+  });
+  caso(G5, 'Fijo, variable y ocasional: cada gasto en un solo tipo y suman el total', () => {
+    base();
+    tx({ type: 'gasto', date: '2026-11-03', amount: 500, category: 'Supermercado' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 400, category: 'Educación', scheduledId: 's1' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 900, category: 'Compra de inversión', investment: true });
+    const k = kindSplit(['2026-11']);
+    eq([k.fijo, k.variable, k.ocasional], [usd(3000), usd(500), usd(400)], 'Fijos, variables, ocasionales');
+    eq(k.fijo + k.variable + k.ocasional, monthStats('2026-11').expense, 'Suman el gasto del mes (sin inversiones)');
+  });
+
+  /* ---------------- Avisos y rendimiento ---------------- */
+  const G6 = 'Avisos y rendimiento';
+  caso(G6, 'Avisa una vez si la fecha es futura o la cuenta queda en negativo', () => {
+    fresh();
+    const w = txWarnings({ type: 'gasto', amount: 25000, accountId: 'bs', date: '2026-11-20', category: 'Compras' });
+    yes(w.some((x) => x.includes('futura')), 'Aviso de fecha futura');
+    yes(w.some((x) => x.includes('negativo')), 'Aviso de saldo negativo');
+    yes(typeof confirmOnce('k1', w) === 'string', 'La primera vez avisa');
+    eq(confirmOnce('k1', w), null, 'La segunda vez deja guardar');
+  });
+  caso(G6, 'La caché de cálculos da exactamente lo mismo que calcular de cero', () => {
+    prestamo([{ id: 'p1', date: '2026-09-15', amount: 1000 }]);
+    const r = rec({ type: 'gasto', name: 'Luz', amount: 250, category: 'Servicios', day: 1, variable: true, payNext: true, startMonth: '2026-09' });
+    registerRecurring(r, { date: '2026-11-15', amount: 260 });
+    const snap = () => JSON.stringify([spendPlan(), payablesFor(), cashForecast(45), totals(), monthStats('2026-11')]);
+    eq(withPass(snap), snap(), 'Con y sin caché');
+  });
+
+  // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno
+  window.__correrCasos = async function () {
+    const out = [];
+    for (const c of casos) {
+      setNow(HOY);
+      try { c.fn(); out.push({ grupo: c.grupo, nombre: c.nombre, ok: true }); }
+      catch (e) { out.push({ grupo: c.grupo, nombre: c.nombre, ok: false, error: e.message || String(e) }); }
+      finally { realNow(); }
+    }
+    return out;
+  };
+})();

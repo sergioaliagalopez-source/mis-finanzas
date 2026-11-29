@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pruebas de cálculos · MyFinance</title>
+<!--
+  Pruebas automáticas de los cálculos de la app.
+  - NO se publica: GitHub Pages (Jekyll) no sube las carpetas que empiezan con "_".
+  - Se abre con un servidor local en la carpeta de la app, ej. http://localhost:8791/_pruebas/
+  - Carga la app real en un marco invisible, guarda una copia de lo que haya en el navegador (de ESE servidor local),
+    corre los casos de casos.js con datos inventados y al terminar deja todo como estaba. No toca datos de nadie.
+-->
+<style>
+  :root { color-scheme: light dark; --ok: #1baf7a; --bad: #e34948; --muted: #8a8a8a; --line: rgba(128,128,128,.25); }
+  body { font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 20px 16px 40px; max-width: 860px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .sum { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); margin-bottom: 16px; }
+  .sum b { font-size: 18px; }
+  .sum.ok { border-color: var(--ok); } .sum.bad { border-color: var(--bad); }
+  button { font: inherit; padding: 7px 14px; border-radius: 9px; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  .grp { margin: 18px 0 6px; font-weight: 600; }
+  .case { display: grid; grid-template-columns: 22px 1fr; gap: 4px 8px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .case .i { font-weight: 700; }
+  .case.ok .i { color: var(--ok); } .case.bad .i { color: var(--bad); }
+  .case .err { grid-column: 2; color: var(--bad); font-size: 13px; white-space: pre-wrap; }
+  iframe { position: absolute; width: 400px; height: 800px; left: -9999px; top: 0; border: 0; }
+</style>
+</head>
+<body>
+<h1>Pruebas de cálculos</h1>
+<p class="sub">Verifican solas los cálculos delicados de la app con datos inventados. No cambian nada de la app ni de tus datos.</p>
+<div id="sum" class="sum">Preparando…</div>
+<div id="out"></div>
+<script src="correr.js"></script>
+</body>
+</html>
