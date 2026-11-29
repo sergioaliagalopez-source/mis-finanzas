@@ -294,7 +294,7 @@
     localStorage.setItem(MODE_KEY, 'simple');
     try {
       yes(isSimple(), 'Quedó en modo simple');
-      eq(snap(), before, 'Mismos números en simple y completo');
+      eq(snap(), before, 'Mismos números en simple y avanzado');
       yes(!SIMPLE_VIEWS.has('prestamos') && SIMPLE_VIEWS.has('pagos'), 'Préstamos escondido, Pagos visible');
     } finally { localStorage.removeItem(MODE_KEY); }
   });

@@ -2423,7 +2423,7 @@ function viewAjustes() {
       <h2 style="margin-bottom:8px">Modo de la app</h2>
       ${modeSwitchHTML('data-action="setMode" data-id')}
       <p class="small muted" style="margin:10px 0 0"><b>Simple</b>: sólo lo del día a día (Inicio, Movimientos, Pagos, Fijos, Programados, Cuentas y Respaldo).
-        <b>Completo</b>: también inversiones, dólar, análisis, metas, préstamos, informes y más. Se elige en cada teléfono; los datos y los cálculos son los mismos.</p>
+        <b>Avanzado</b>: también inversiones, dólar, análisis, metas, préstamos, informes y más. Se elige en cada teléfono; los datos y los cálculos son los mismos.</p>
     </section>
     ${isInstalled() ? '' : `<section class="card" id="instalar"><h2 style="margin-bottom:8px">${icon('download', 18)} Instalar la app</h2>${installHelpHTML()}</section>`}
     <section class="card" id="bloqueo">
@@ -6451,9 +6451,9 @@ const VIEW_FN = {
   pagos: () => viewPagos(), analisis: () => viewAnalisis(), consejos: () => viewConsejos(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
 };
 
-/* ---------------- Modo Simple / Completo (como "Lite" y "Pro" en otras apps) ----------------
+/* ---------------- Modo Simple / Avanzado (como "Lite" y "Pro" en otras apps) ----------------
    Simple: sólo lo del día a día (Inicio, Movimientos, Pagos, Fijos, Programados, Cuentas, Respaldo y Ajustes).
-   Completo: todo. Se elige en CADA dispositivo (no se sincroniza: vos en Completo y otro en Simple, con los mismos datos).
+   Avanzado: todo. Se elige en CADA dispositivo (no se sincroniza: vos en Avanzado y otro en Simple, con los mismos datos).
    Sólo esconde pantallas: los cálculos son exactamente los mismos (una cuota de préstamo se sigue descontando aunque
    la pantalla de Préstamos no se vea). No se borra nada. */
 const MODE_KEY = 'misFinanzas.mode';
@@ -6473,12 +6473,12 @@ function setMode(simple) {
   if (simple && !SIMPLE_VIEWS.has(S.settings.view)) S.settings.view = 'resumen';
   closeMore();
   render();
-  toast(simple ? 'Modo simple: sólo lo del día a día. Tus datos y cálculos no cambian.' : 'Modo completo: todas las secciones.', 4000);
+  toast(simple ? 'Modo simple: sólo lo del día a día. Tus datos y cálculos no cambian.' : 'Modo avanzado: todas las secciones.', 4000);
 }
 const modeSwitchHTML = (attr) => {
   const s = isSimple();
   return `<div class="seg mode-seg" role="group" aria-label="Modo de la app">
-    <button type="button" ${attr}="simple" class="${s ? 'on' : ''}">Simple</button><button type="button" ${attr}="full" class="${s ? '' : 'on'}">Completo</button></div>`;
+    <button type="button" ${attr}="simple" class="${s ? 'on' : ''}">Simple</button><button type="button" ${attr}="full" class="${s ? '' : 'on'}">Avanzado</button></div>`;
 };
 
 /* Menú "Más": una hoja con todas las secciones, agrupadas */
