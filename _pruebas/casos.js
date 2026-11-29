@@ -299,6 +299,55 @@
     } finally { localStorage.removeItem(MODE_KEY); }
   });
 
+  /* ---------------- Aviso de respaldo ---------------- */
+  const G7 = 'Aviso de respaldo';
+  // Simula el estado de la sincronización en este teléfono y lo deja como estaba
+  function conSync({ on, status = 'ok', error = '', lastSync = null, lost = false }, fn) {
+    const prev = { mem: cloudMem, st: CloudSync.status, er: CloudSync.error, ls: CloudSync.lastSync, lost: cloudLost };
+    cloudMem = on ? { token: 'prueba', pass: 'prueba', gistId: 'g1', base: '' } : null;
+    Object.assign(CloudSync, { status, error, lastSync });
+    cloudLost = lost;
+    try { return fn(); } finally { cloudMem = prev.mem; Object.assign(CloudSync, { status: prev.st, error: prev.er, lastSync: prev.ls }); cloudLost = prev.lost; }
+  }
+  caso(G7, 'Sin sincronización: avisa que los datos están sólo en este teléfono', () => {
+    base();
+    conSync({ on: false }, () => {
+      const h = backupWarnHTML();
+      yes(h.includes('sólo en este teléfono'), 'Muestra el aviso');
+      yes(h.includes('Todavía no hiciste ninguna copia'), 'Dice que no hay copias');
+    });
+  });
+  caso(G7, '"Más tarde" lo esconde 7 días', () => {
+    base();
+    localStorage.setItem(BACKUP_SNOOZE_KEY, String(Date.now() + 7 * 864e5));
+    try { conSync({ on: false }, () => eq(backupWarnHTML(), '', 'Escondido')); }
+    finally { localStorage.removeItem(BACKUP_SNOOZE_KEY); }
+  });
+  caso(G7, 'Sin datos cargados (app recién instalada) no molesta', () => {
+    fresh();
+    for (const a of S.accounts) a.balance = 0;
+    conSync({ on: false }, () => eq(backupWarnHTML(), '', 'Sin aviso'));
+  });
+  caso(G7, 'Sincronización al día: sin aviso', () => {
+    base();
+    conSync({ on: true, lastSync: '2026-11-15T09:00:00' }, () => eq(backupWarnHTML(), '', 'Sin aviso'));
+  });
+  caso(G7, 'Hace 5 días que no se sincroniza: avisa', () => {
+    base();
+    conSync({ on: true, lastSync: '2026-11-10T09:00:00' }, () => yes(backupWarnHTML().includes('Hace 5 días'), 'Aviso de días sin respaldo'));
+  });
+  caso(G7, 'Token vencido: avisa enseguida; sin internet, no', () => {
+    base();
+    conSync({ on: true, status: 'error', error: 'El token de GitHub no es válido o venció.', lastSync: '2026-11-15T09:00:00' },
+      () => yes(backupWarnHTML().includes('no está funcionando'), 'Aviso de error'));
+    conSync({ on: true, status: 'error', error: 'Failed to fetch', lastSync: '2026-11-15T09:00:00' },
+      () => eq(backupWarnHTML(), '', 'Sin internet (y respaldado hoy): sin aviso'));
+  });
+  caso(G7, 'Si la sincronización se desactivó sola, pide activarla de nuevo', () => {
+    base();
+    conSync({ on: false, lost: true }, () => yes(backupWarnHTML().includes('se desactivó'), 'Aviso de reactivar'));
+  });
+
   // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno
   window.__correrCasos = async function () {
     const out = [];

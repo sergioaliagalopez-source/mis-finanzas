@@ -897,7 +897,6 @@ function viewResumen() {
   const delta = prev ? t.netWorth - prev.netWorth : null;
   const gp = t.invWithCost - t.cost;
   const missing = missingRates();
-  const stale = !CloudSync.enabled() && (FileSync.status === 'none' || FileSync.status === 'unsupported') && hasData();
   const recent = [...S.transactions].sort(sortTx).slice(0, 5);
   // Pendientes: lo de esta semana + tus gastos programados del próximo mes (para que los veas venir)
   const pend = upcomingItems(31).filter((it) => it.schedId || it.undated || it.overdue || Date.parse(it.date) - Date.parse(todayISO()) <= 7 * 864e5).slice(0, 5);
@@ -915,7 +914,7 @@ function viewResumen() {
         : it.schedId ? `<button class="btn sm primary" data-action="paySched" data-id="${it.schedId}">Ya pagué</button>` : ''}
     </div>`).join('')}</div></section>` : '';
   const banners = `${missing.length ? `<div class="banner">Falta el tipo de cambio de ${missing.join(', ')}. Tocá <b>Actualizar</b> o cargalo en <a href="#" data-action="go" data-id="dolar">Dólar</a>.</div>` : ''}
-  ${stale ? `<div class="banner">Tus datos viven sólo en este dispositivo. <a href="#" data-action="go" data-id="respaldo">Activá la sincronización automática</a> para no perderlos.</div>` : ''}
+  ${backupWarnHTML()}
   ${installBannerHTML()}
   ${cashWarnHTML()}
   ${dueSoonBanner()}`;
@@ -944,7 +943,7 @@ function viewResumen() {
 
   return `
   ${missing.length ? `<div class="banner">Falta el tipo de cambio de ${missing.join(', ')}. Tocá <b>Actualizar</b> o cargalo en <a href="#" data-action="go" data-id="dolar">Dólar</a>.</div>` : ''}
-  ${stale ? `<div class="banner">Tus datos viven sólo en este dispositivo. <a href="#" data-action="go" data-id="respaldo">Activá la sincronización automática</a> para no perderlos.</div>` : ''}
+  ${backupWarnHTML()}
   ${installBannerHTML()}
   ${cashWarnHTML()}
   ${dueSoonBanner()}
@@ -3727,6 +3726,46 @@ function openChat({ listen = false } = {}) {
 
 const CLOUD_STORE = 'misFinanzas.cloud'; // { gistId, base, v: 2, enc } — queda sólo en este dispositivo
 const CLOUD_FILE = 'mis-finanzas.cifrado.json';
+// Cuándo fue la última sincronización que salió bien EN ESTE dispositivo (para avisar si hace días que no se respalda)
+const SYNC_OK_KEY = 'misFinanzas.syncOk';
+const BACKUP_SNOOZE_KEY = 'misFinanzas.backupSnooze';
+const SYNC_STALE_DAYS = 3;
+
+/* Aviso de respaldo en Inicio: que ningún teléfono pierda meses de registros.
+   - Sin sincronización (ni archivo vinculado): avisa que los datos están sólo acá ("Más tarde" lo esconde 7 días).
+   - Sincronización con un problema de verdad (token vencido, sin permiso…): avisa enseguida, con "Reintentar".
+   - Sin internet: no molesta, pero si pasan SYNC_STALE_DAYS días sin sincronizar, avisa. */
+function backupWarnHTML() {
+  if (!hasData()) return '';
+  const daysAgo = (iso) => (iso ? Math.floor((Date.now() - Date.parse(iso)) / 864e5) : null);
+  const box = (text, buttons) => `<div class="banner pos-warn backup-warn"><div>${text}</div>
+    <div class="toolbar" style="margin-top:8px">${buttons.map(([action, id, label, primary]) => `<button class="btn sm ${primary ? 'primary' : ''}" data-action="${action}" ${id ? `data-id="${id}"` : ''}>${label}</button>`).join('')}</div></div>`;
+  if (cloudLost) {
+    return box(`${icon('alert', 15)} <b>La sincronización se desactivó en este teléfono.</b> Tus datos siguen acá, pero no se están respaldando: volvé a activarla con tu token y la misma contraseña.`,
+      [['go', 'respaldo', 'Activar de nuevo', true]]);
+  }
+  if (CloudSync.enabled()) {
+    const offline = !navigator.onLine || /fetch|load failed|network|conexi/i.test(CloudSync.error || '');
+    if (CloudSync.status === 'error' && !offline) {
+      return box(`${icon('alert', 15)} <b>La sincronización no está funcionando:</b> ${esc(CloudSync.error)} Lo que cargues en este teléfono no se está respaldando.`,
+        [['cloudNow', '', 'Reintentar', true], ['go', 'respaldo', 'Ver Respaldo']]);
+    }
+    const d = daysAgo(CloudSync.lastSync);
+    if (CloudSync.status !== 'syncing' && d != null && d >= SYNC_STALE_DAYS) {
+      return box(`${icon('alert', 15)} <b>Hace ${d} días que este teléfono no se respalda.</b> Abrí la app con internet o tocá "Sincronizar ahora".`,
+        [['cloudNow', '', 'Sincronizar ahora', true]]);
+    }
+    return '';
+  }
+  if (FileSync.status !== 'none' && FileSync.status !== 'unsupported') return ''; // (en la computadora: se guarda en un archivo)
+  let until = 0;
+  try { until = Number(localStorage.getItem(BACKUP_SNOOZE_KEY)) || 0; } catch (e) { /* nada */ }
+  if (Date.now() < until) return '';
+  const last = S.settings.lastBackup, ld = daysAgo(last);
+  return box(`${icon('alert', 15)} <b>Tus datos están sólo en este teléfono.</b> Si se pierde, se rompe o se borran los datos del navegador, se pierden.
+    ${last ? `Tu última copia es del ${fmtDate(last.slice(0, 10))}${ld ? ` (hace ${ld} ${ld === 1 ? 'día' : 'días'})` : ''}.` : 'Todavía no hiciste ninguna copia.'}`,
+    [['go', 'respaldo', 'Activar la sincronización', true], ['backupSnooze', '', 'Más tarde']]);
+}
 
 function bufToB64(buf) {
   const a = new Uint8Array(buf);
@@ -3778,6 +3817,7 @@ function cloudStore() {
 // En memoria cambia en el momento. Devuelve una promesa que termina cuando quedó guardado
 function setCloudCfg(c) {
   cloudMem = c || null;
+  if (c) cloudLost = false; // (se volvió a activar)
   if (!c) cloudSealed = null;
   if (!c || cloudNoSeal || cloudSealed?.for === sealId(c)) { cloudStore(); return Promise.resolve(); }
   // Token o contraseña nuevos: se cifran y recién ahí se escriben
@@ -4002,7 +4042,7 @@ const CloudSync = {
   error: '',
   timer: null,
   chain: Promise.resolve(),
-  lastSync: null,
+  lastSync: (() => { try { return localStorage.getItem(SYNC_OK_KEY); } catch (e) { return null; } })(), // (la última que salió bien, en este dispositivo)
   lastPull: 0,
   enabled: () => !!cloudCfg()?.gistId,
 
@@ -4069,6 +4109,7 @@ const CloudSync = {
           toast('Uní los cambios de tus dos dispositivos ✓');
         } else if ((S.editedAt || '') > base) await this.upload();
         this.lastSync = new Date().toISOString();
+        try { localStorage.setItem(SYNC_OK_KEY, this.lastSync); } catch (e) { /* nada */ }
         this.setStatus('ok');
         if (!quiet) toast('Sincronizado ✓');
       } catch (e) { this.setStatus('error', e.message); if (!quiet) toast(e.message, 5000); }
@@ -4116,6 +4157,7 @@ const CloudSync = {
         await setCloudCfg({ token, pass, gistId: id, base: S.editedAt });
       }
       this.lastSync = new Date().toISOString();
+      try { localStorage.setItem(SYNC_OK_KEY, this.lastSync); } catch (e) { /* nada */ }
       this.setStatus('ok');
       render();
       toast('Listo: tus datos se sincronizan solos entre tus dispositivos.', 4000);
@@ -7957,7 +7999,9 @@ const ACTIONS = {
     submitLabel: 'Listo',
     onSubmit: () => {},
   }),
-  cloudNow: () => CloudSync.sync({ quiet: false }),
+  cloudNow: () => CloudSync.sync({ quiet: false }).then(() => render()),
+  // Aviso de respaldo: "Más tarde" lo esconde 7 días en este dispositivo
+  backupSnooze: () => { try { localStorage.setItem(BACKUP_SNOOZE_KEY, String(Date.now() + 7 * 864e5)); } catch (e) { /* nada */ } render(); },
   cloudOff: async () => { if (await confirmDlg('Desactivar sincronización', 'Este dispositivo deja de sincronizarse. Tus datos siguen acá y en GitHub.', 'Desactivar')) CloudSync.disconnect(); },
   lockOn: () => pinForm(() => { if (bioAvailable() && !lockCfg()?.credId) setTimeout(() => toast(`Tip: también podés activar ${BIO} acá abajo.`, 4000), 600); }),
   lockOff: async () => { if (await confirmDlg('Quitar bloqueo', 'La app se va a abrir sin pedir PIN en este dispositivo.', 'Quitar')) { setLockCfg(null); render(); } },
