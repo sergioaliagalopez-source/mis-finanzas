@@ -904,6 +904,44 @@ function viewResumen() {
   const holdings = [...S.holdings].sort((a, b) => holdingValue(b) - holdingValue(a));
   const accounts = [...S.accounts].sort((a, b) => Math.abs(toUSD(b.balance, b.currency)) - Math.abs(toUSD(a.balance, a.currency)));
 
+  const pendHTML = pend.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Pendientes</h2><a href="#" data-action="go" data-id="pagos" class="small">Ver todo</a></div>
+    <div class="list">${pend.map((it) => `<div class="list-row act">
+      <span class="acc-ico sm ${it.type === 'ingreso' ? 'in' : ''}">${icon(it.kind === 'Tarjeta' ? 'card' : it.kind === 'Préstamo' ? 'handshake' : 'calendar', 16)}</span>
+      <div class="grow"><div class="name">${esc(it.name)}</div><div class="meta">${it.undated ? 'Este mes' : `${it.schedId ? `${fmtDay(it.date)} · ` : ''}${daysUntil(it.date)}`}</div></div>
+      <span class="money ${it.type === 'ingreso' ? 'up' : ''}">${it.type === 'ingreso' ? '+' : '−'}${fmtIn(it.amount, it.currency)}</span>
+      ${it.recId ? `<button class="btn sm primary" data-action="payRecurring" data-id="${it.recId}${it.recMonth ? `|${it.recMonth}` : ''}">${it.type === 'ingreso' ? 'Ya entró' : 'Ya pagué'}</button>`
+        : it.accId ? `<button class="btn sm primary" data-action="payCard" data-id="${it.accId}">Pagar</button>`
+        : it.loanId ? `<button class="btn sm primary" data-action="loanPay" data-id="${it.loanId}">Registrar</button>`
+        : it.schedId ? `<button class="btn sm primary" data-action="paySched" data-id="${it.schedId}">Ya pagué</button>` : ''}
+    </div>`).join('')}</div></section>` : '';
+  const banners = `${missing.length ? `<div class="banner">Falta el tipo de cambio de ${missing.join(', ')}. Tocá <b>Actualizar</b> o cargalo en <a href="#" data-action="go" data-id="dolar">Dólar</a>.</div>` : ''}
+  ${stale ? `<div class="banner">Tus datos viven sólo en este dispositivo. <a href="#" data-action="go" data-id="respaldo">Activá la sincronización automática</a> para no perderlos.</div>` : ''}
+  ${installBannerHTML()}
+  ${cashWarnHTML()}
+  ${dueSoonBanner()}`;
+
+  // Modo simple: lo del día a día (cuánto hay en las cuentas, cuánto podés gastar, qué falta pagar y lo último que cargaste)
+  if (isSimple()) {
+    const cash = accounts.filter((a) => a.type !== 'credito');
+    return `${banners}
+  <section class="card hero">
+    <div class="label">Tenés en tus cuentas</div>
+    <div class="hero-value money">${fmtMoney(t.liquid)}</div>
+    <div class="sub"><span class="money">≈ ${fmtMoney(t.liquid, { cur: other })}</span></div>
+    ${quickActionsHTML()}
+    ${favorites().length ? `<div class="favs-label">Rápidos: un toque y queda guardado</div>${favChipsHTML()}` : ''}
+  </section>
+  ${spendCardHTML()}
+  ${pendHTML}
+  <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Últimos movimientos</h2><a href="#" data-action="go" data-id="movimientos" class="small">Ver todos</a></div>
+    ${txListHTML(recent)}</section>
+  <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Tus cuentas</h2><a href="#" data-action="go" data-id="cuentas" class="small">Ver todo</a></div>
+    <div class="list">${cash.map((a) => `<div class="list-row">
+      <span class="acc-ico sm">${accIcon(a)}</span>
+      <div class="grow"><div class="name">${esc(a.name)}</div><div class="meta">${esc(ACCOUNT_TYPES[a.type]?.label || '')}</div></div>
+      <div class="val"><div class="money">${fmtIn(a.balance, a.currency)}</div></div></div>`).join('') || '<div class="empty">Sin cuentas</div>'}</div></section>`;
+  }
+
   return `
   ${missing.length ? `<div class="banner">Falta el tipo de cambio de ${missing.join(', ')}. Tocá <b>Actualizar</b> o cargalo en <a href="#" data-action="go" data-id="dolar">Dólar</a>.</div>` : ''}
   ${stale ? `<div class="banner">Tus datos viven sólo en este dispositivo. <a href="#" data-action="go" data-id="respaldo">Activá la sincronización automática</a> para no perderlos.</div>` : ''}
@@ -926,16 +964,7 @@ function viewResumen() {
   ${spendCardHTML()}
   ${runwayHTML()}
 
-  ${pend.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Pendientes</h2><a href="#" data-action="go" data-id="pagos" class="small">Ver todo</a></div>
-    <div class="list">${pend.map((it) => `<div class="list-row act">
-      <span class="acc-ico sm ${it.type === 'ingreso' ? 'in' : ''}">${icon(it.kind === 'Tarjeta' ? 'card' : it.kind === 'Préstamo' ? 'handshake' : 'calendar', 16)}</span>
-      <div class="grow"><div class="name">${esc(it.name)}</div><div class="meta">${it.undated ? 'Este mes' : `${it.schedId ? `${fmtDay(it.date)} · ` : ''}${daysUntil(it.date)}`}</div></div>
-      <span class="money ${it.type === 'ingreso' ? 'up' : ''}">${it.type === 'ingreso' ? '+' : '−'}${fmtIn(it.amount, it.currency)}</span>
-      ${it.recId ? `<button class="btn sm primary" data-action="payRecurring" data-id="${it.recId}${it.recMonth ? `|${it.recMonth}` : ''}">${it.type === 'ingreso' ? 'Ya entró' : 'Ya pagué'}</button>`
-        : it.accId ? `<button class="btn sm primary" data-action="payCard" data-id="${it.accId}">Pagar</button>`
-        : it.loanId ? `<button class="btn sm primary" data-action="loanPay" data-id="${it.loanId}">Registrar</button>`
-        : it.schedId ? `<button class="btn sm primary" data-action="paySched" data-id="${it.schedId}">Ya pagué</button>` : ''}
-    </div>`).join('')}</div></section>` : ''}
+  ${pendHTML}
 
   <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Últimos movimientos</h2><a href="#" data-action="go" data-id="movimientos" class="small">Ver todos</a></div>
     ${txListHTML(recent)}</section>
@@ -1858,8 +1887,8 @@ function viewMovimientos() {
   <div class="shortcuts">
     ${shortcutHTML('fijos', pendN ? `${pendN} pendiente${pendN > 1 ? 's' : ''}` : `${S.recurring.filter(repeats).length} activo${S.recurring.filter(repeats).length === 1 ? '' : 's'}`, pendN)}
     ${shortcutHTML('programados', schedPending().length ? `${schedPending().length} pendiente${schedPending().length > 1 ? 's' : ''}` : 'Ninguno pendiente', schedPending().length)}
-    ${shortcutHTML('analisis', 'Gráficos del mes')}
-    ${shortcutHTML('presupuesto', Object.keys(S.budgets).length ? `${Object.keys(S.budgets).length} tope${Object.keys(S.budgets).length === 1 ? '' : 's'}` : 'Sin topes')}
+    ${isSimple() ? '' : `${shortcutHTML('analisis', 'Gráficos del mes')}
+    ${shortcutHTML('presupuesto', Object.keys(S.budgets).length ? `${Object.keys(S.budgets).length} tope${Object.keys(S.budgets).length === 1 ? '' : 's'}` : 'Sin topes')}`}
   </div>`;
 }
 
@@ -2390,6 +2419,12 @@ function viewAjustes() {
   const s = S.settings;
   return `
   <div class="settings-grid">
+    <section class="card" id="modo">
+      <h2 style="margin-bottom:8px">Modo de la app</h2>
+      ${modeSwitchHTML('data-action="setMode" data-id')}
+      <p class="small muted" style="margin:10px 0 0"><b>Simple</b>: sólo lo del día a día (Inicio, Movimientos, Pagos, Fijos, Programados, Cuentas y Respaldo).
+        <b>Completo</b>: también inversiones, dólar, análisis, metas, préstamos, informes y más. Se elige en cada teléfono; los datos y los cálculos son los mismos.</p>
+    </section>
     ${isInstalled() ? '' : `<section class="card" id="instalar"><h2 style="margin-bottom:8px">${icon('download', 18)} Instalar la app</h2>${installHelpHTML()}</section>`}
     <section class="card" id="bloqueo">
       <h2 style="margin-bottom:8px">${icon('lock', 18)} Bloqueo con ${BIO} o PIN</h2>
@@ -6416,12 +6451,43 @@ const VIEW_FN = {
   pagos: () => viewPagos(), analisis: () => viewAnalisis(), consejos: () => viewConsejos(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
 };
 
+/* ---------------- Modo Simple / Completo (como "Lite" y "Pro" en otras apps) ----------------
+   Simple: sólo lo del día a día (Inicio, Movimientos, Pagos, Fijos, Programados, Cuentas, Respaldo y Ajustes).
+   Completo: todo. Se elige en CADA dispositivo (no se sincroniza: vos en Completo y otro en Simple, con los mismos datos).
+   Sólo esconde pantallas: los cálculos son exactamente los mismos (una cuota de préstamo se sigue descontando aunque
+   la pantalla de Préstamos no se vea). No se borra nada. */
+const MODE_KEY = 'misFinanzas.mode';
+const isSimple = () => { try { return localStorage.getItem(MODE_KEY) === 'simple'; } catch (e) { return false; } };
+const SIMPLE_VIEWS = new Set(['resumen', 'movimientos', 'pagos', 'fijos', 'programados', 'cuentas', 'respaldo', 'ajustes']);
+// Las secciones de "Más" que se ven (en Simple, Pagos ya está en la barra de abajo)
+const moreGroupsNow = () => (isSimple()
+  ? MORE_GROUPS.map(([t, list]) => [t, list.filter(([id]) => SIMPLE_VIEWS.has(id) && id !== 'pagos')]).filter(([, list]) => list.length)
+  : MORE_GROUPS);
+function applyMode() {
+  document.body.classList.toggle('simple', isSimple());
+}
+function setMode(simple) {
+  if (simple === isSimple()) return;
+  try { if (simple) localStorage.setItem(MODE_KEY, 'simple'); else localStorage.removeItem(MODE_KEY); } catch (e) { /* nada */ }
+  applyMode();
+  if (simple && !SIMPLE_VIEWS.has(S.settings.view)) S.settings.view = 'resumen';
+  closeMore();
+  render();
+  toast(simple ? 'Modo simple: sólo lo del día a día. Tus datos y cálculos no cambian.' : 'Modo completo: todas las secciones.', 4000);
+}
+const modeSwitchHTML = (attr) => {
+  const s = isSimple();
+  return `<div class="seg mode-seg" role="group" aria-label="Modo de la app">
+    <button type="button" ${attr}="simple" class="${s ? 'on' : ''}">Simple</button><button type="button" ${attr}="full" class="${s ? '' : 'on'}">Completo</button></div>`;
+};
+
 /* Menú "Más": una hoja con todas las secciones, agrupadas */
 function moreMenuHTML() {
   const v = S.settings.view;
   const badge = { fijos: pendingRecurring().length, programados: schedPending().length };
   return `<div class="more-head"><b>Más secciones</b><button class="q-icon" data-more-close aria-label="Cerrar">${icon('x', 18)}</button></div>
-    ${MORE_GROUPS.map(([title, list]) => `<div class="more-group"><div class="more-title">${title}</div><div class="more-grid">
+    <div class="more-mode">${modeSwitchHTML('data-mode')}<span class="muted small">${isSimple() ? 'Sólo lo del día a día' : 'Todas las secciones'}</span></div>
+    ${moreGroupsNow().map(([title, list]) => `<div class="more-group"><div class="more-title">${title}</div><div class="more-grid">
       ${list.map(([id, label, ico, , short]) => `<button class="more-item ${id === v ? 'on' : ''}" data-view="${id}" ${short ? `aria-label="${label}"` : ''}>
         <span class="mi-ico">${icon(ico, 22)}${badge[id] ? `<i class="mi-badge">${badge[id]}</i>` : ''}</span><span class="mi-label">${short || label}</span></button>`).join('')}
     </div></div>`).join('')}`;
@@ -6478,9 +6544,11 @@ function animateIn(el) {
 }
 
 // En la computadora, todas las secciones van en la barra de la izquierda
+// (en modo simple se esconden las que no son del día a día, con la clase nav-full; Pagos ya está arriba)
 function sidebarExtrasHTML() {
-  return MORE_GROUPS.map(([title, list]) => `<div class="nav-group nav-secondary">${title}</div>
-    ${list.map(([id, label, ico]) => `<button class="nav-btn nav-secondary" data-view="${id}"><span class="nav-ico">${icon(ico, 18)}</span><span>${label}</span></button>`).join('')}`).join('');
+  const full = (id) => (!SIMPLE_VIEWS.has(id) || id === 'pagos' ? ' nav-full' : '');
+  return MORE_GROUPS.map(([title, list]) => `<div class="nav-group nav-secondary${list.every(([id]) => full(id)) ? ' nav-full' : ''}">${title}</div>
+    ${list.map(([id, label, ico]) => `<button class="nav-btn nav-secondary${full(id)}" data-view="${id}"><span class="nav-ico">${icon(ico, 18)}</span><span>${label}</span></button>`).join('')}`).join('');
 }
 
 function render() { return withPass(renderNow); }
@@ -6497,7 +6565,7 @@ function renderNow() {
   $$('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.cur === S.settings.displayCurrency));
   document.body.classList.toggle('privado', !!S.settings.privacy);
   $('#privacyBtn').innerHTML = icon(S.settings.privacy ? 'eyeOff' : 'eye');
-  $('#moreBtn').classList.toggle('active', MORE_VIEWS.includes(v));
+  $('#moreBtn').classList.toggle('active', MORE_VIEWS.includes(v) && !(isSimple() && v === 'pagos'));
   $('#lastRefresh').innerHTML = footHTML();
   tipEl().hidden = true;
   fillSheet(); // si hay una hoja abierta (ej. Fijos), se actualiza también
@@ -7844,6 +7912,7 @@ const ACTIONS = {
   txSearchClear: () => { txQuery = ''; render(); },
   // Desde Análisis: ver los movimientos de un tipo (fijos / variables / ocasionales) en el mes actual
   needCats: () => needCatsForm(),
+  setMode: (m) => setMode(m === 'simple'),
   txKindGo: (k) => { txKindSel = k; txQuery = ''; S.settings.txMonth = ''; go('movimientos'); },
   installApp: async () => { if (!installEvt) return; installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); installEvt = null; render(); if (r?.outcome === 'accepted') toast('Listo: buscá MyFinance en la pantalla de inicio de tu teléfono.', 5000); },
   installDismiss: () => { S.settings.installDismissed = true; save(false); render(); },
@@ -7939,6 +8008,7 @@ const ACTIONS = {
 };
 
 function bindEvents() {
+  applyMode();
   $('#moreBtn').insertAdjacentHTML('beforebegin', sidebarExtrasHTML());
   paintIcons();
   $$('.nav-btn[data-view]').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
@@ -7949,6 +8019,8 @@ function bindEvents() {
     if (m.hidden || m.classList.contains('closing')) openMore(); else closeMore();
   });
   $('#moreMenu').addEventListener('click', (e) => {
+    const md = e.target.closest('[data-mode]');
+    if (md) return setMode(md.dataset.mode === 'simple');
     const b = e.target.closest('[data-view]');
     if (b) return go(b.dataset.view);
     if (e.target.closest('[data-more-close]')) closeMore();

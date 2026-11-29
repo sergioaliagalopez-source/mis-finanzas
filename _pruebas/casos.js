@@ -287,6 +287,18 @@
     eq(withPass(snap), snap(), 'Con y sin caché');
   });
 
+  caso(G6, 'El modo simple sólo esconde pantallas: los cálculos son los mismos', () => {
+    prestamo([{ id: 'p1', date: '2026-09-15', amount: 1000 }]);
+    const snap = () => JSON.stringify([spendPlan(), payablesFor(), cashForecast(45), totals()]);
+    const before = snap();
+    localStorage.setItem(MODE_KEY, 'simple');
+    try {
+      yes(isSimple(), 'Quedó en modo simple');
+      eq(snap(), before, 'Mismos números en simple y completo');
+      yes(!SIMPLE_VIEWS.has('prestamos') && SIMPLE_VIEWS.has('pagos'), 'Préstamos escondido, Pagos visible');
+    } finally { localStorage.removeItem(MODE_KEY); }
+  });
+
   // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno
   window.__correrCasos = async function () {
     const out = [];
