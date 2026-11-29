@@ -299,6 +299,88 @@
     } finally { localStorage.removeItem(MODE_KEY); }
   });
 
+  /* ---------------- Apartados para gastos anuales ---------------- */
+  const G8 = 'Apartados para gastos anuales';
+  // Seguro anual de Bs 1.200 que vence el 10 de junio, creado en diciembre 2026 (apartar de diciembre a junio = 7 meses)
+  function seguro(extra = {}) {
+    base();
+    return rec({ type: 'gasto', name: 'Seguro', amount: 1200, category: 'Otros gastos', freq: 'anual', month: 6, day: 10, startMonth: '2026-12', fundFrom: '2026-12', ...extra });
+  }
+  caso(G8, 'Cada mes del ciclo se aparta lo mismo (monto ÷ meses hasta que vence)', () => {
+    setNow('2027-02-15T12:00:00');
+    seguro();
+    const p = spendPlan();
+    eq(p.funds, usd(1200) / 7, 'Apartado de febrero');
+    eq(p.fundSaving, usd(1200) / 7, 'Se muestra como apartado del mes');
+    eq(p.items.funds[0].saved, (usd(1200) / 7) * 3, 'Llevás juntado (dic, ene y feb)');
+    const pendOf = (q) => [...q.items.fixed, ...q.items.sched, ...q.items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
+    eq(p.reserved, pendOf(p), 'No es un pago pendiente: no suma a lo separado para pagos');
+  });
+  caso(G8, 'Descuenta el apartado de lo que podés gastar', () => {
+    setNow('2027-02-15T12:00:00');
+    const r = seguro();
+    const con = spendPlan().budget;
+    r.fund = false;
+    const sin = spendPlan().budget;
+    eq(sin - con, usd(1200) / 7, 'Diferencia de presupuesto');
+  });
+  caso(G8, 'El mes en que vence sólo resta lo que falta, no el monto entero', () => {
+    setNow('2027-06-15T12:00:00');
+    seguro();
+    const p = spendPlan();
+    eq(p.funds, usd(1200) / 7, 'Lo que falta (la última parte)');
+    eq(p.items.funds[0].state, 'late', 'Venció el 10 y no se pagó');
+    eq(p.items.fixed.some((x) => x.name.includes('Seguro')), false, 'No se cuenta otra vez en Fijos');
+    const pendOf = (q) => [...q.items.fixed, ...q.items.sched, ...q.items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
+    eq(p.reserved - pendOf(p), usd(1200) / 7, 'Lo que falta del seguro queda separado');
+  });
+  caso(G8, 'Si se pagó más de lo previsto, ese mes absorbe la diferencia', () => {
+    setNow('2027-06-15T12:00:00');
+    const r = seguro();
+    tx({ type: 'gasto', date: '2027-06-10', amount: 1300, category: 'Otros gastos', recurringId: r.id });
+    const p = spendPlan();
+    eq(p.funds, usd(1300) - (usd(1200) / 7) * 6, 'Pagado menos lo ya apartado');
+    eq(p.items.funds[0].state, 'ok', 'Pagado');
+    eq(p.items.fixed.some((x) => x.name.includes('Seguro')), false, 'El pago no se descuenta dos veces');
+  });
+  caso(G8, 'Pagado antes de que venza: los meses siguientes ya no apartan', () => {
+    setNow('2027-05-15T12:00:00');
+    const r = seguro();
+    tx({ type: 'gasto', date: '2027-04-20', amount: 1200, category: 'Otros gastos', recurringId: r.id });
+    eq(spendPlan().funds, 0, 'Mayo: nada que apartar');
+    setNow('2027-06-15T12:00:00');
+    const p = spendPlan();
+    eq(p.funds, 0, 'Junio: nada que apartar');
+    eq(p.items.fixed.some((x) => x.name.includes('Seguro')), false, 'Ni pendiente en Fijos');
+  });
+  caso(G8, 'El año siguiente aparta en 12 partes', () => {
+    setNow('2027-08-15T12:00:00');
+    seguro();
+    eq(spendPlan().funds, usd(1200) / 12, 'Apartado de agosto');
+  });
+  caso(G8, 'Apagado en el fijo: funciona como antes (todo el mes que vence)', () => {
+    setNow('2027-06-05T12:00:00');
+    seguro({ fund: false });
+    const p = spendPlan();
+    eq(p.funds, 0, 'Sin apartado');
+    eq(p.fixed, usd(3300 + 1200), 'El seguro entero en Fijos');
+    setNow('2027-02-15T12:00:00');
+    eq(spendPlan().funds, 0, 'Febrero: nada');
+  });
+  caso(G8, 'Pagos sigue mostrando el pago entero cuando vence', () => {
+    setNow('2027-06-05T12:00:00');
+    const r = seguro();
+    const it = payablesFor('2027-06').find((x) => x.name === 'Seguro');
+    yes(it, 'El seguro figura en Pagos');
+    eq(it.amount, 1200, 'Monto entero');
+    yes(r.fund !== false, 'Con apartado');
+  });
+  caso(G8, 'Antes de que empiece el apartado (este mes) no cambia nada', () => {
+    seguro({ fundFrom: undefined, startMonth: '2026-01' });
+    eq(spendPlan().funds, 0, 'Noviembre 2026: todavía no aparta');
+    eq(fundMeta(S.recurring.find((x) => x.name === 'Seguro')), ' · se aparta desde diciembre', 'Aviso en Fijos');
+  });
+
   /* ---------------- Aviso de respaldo ---------------- */
   const G7 = 'Aviso de respaldo';
   // Simula el estado de la sincronización en este teléfono y lo deja como estaba

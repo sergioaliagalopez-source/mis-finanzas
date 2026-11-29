@@ -1205,6 +1205,64 @@ function billDue(r, m) {
 }
 // Ese mes no se paga (movimiento borrado o salteado a propósito)
 const skipped = (r, m) => (r.skip || []).includes(m);
+
+/* ---------------- Apartados para gastos anuales ----------------
+   Un gasto que se paga una vez al año (seguro, matrícula, impuesto) no cae entero en el mes en que vence:
+   se separa una parte cada mes de "Hoy podés gastar", así cuando vence la plata ya está juntada.
+   - Ciclo: desde el mes siguiente al vencimiento anterior hasta el mes en que vence (12 meses), o desde que se
+     empezó a apartar (fundFrom; los fijos anuales que ya existían, desde FUND_LAUNCH) si es más tarde.
+   - Cada mes del ciclo se aparta lo mismo: monto ÷ meses del ciclo. El mes en que se paga, sólo lo que falte
+     (si el monto real fue más o menos de lo previsto, ese mes absorbe la diferencia).
+   - Sólo cambia "Hoy podés gastar": Pagos y la proyección de caja siguen mostrando el pago entero cuando vence.
+   - Se puede apagar en cada fijo (fund: false). Sin ciclo para apartar (vence este mismo mes) funciona como siempre. */
+const FUND_LAUNCH = '2026-12';
+const mIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const hasFund = (r) => repeats(r) && r.type === 'gasto' && freqOf(r) === 'anual' && r.fund !== false && Number(r.month) >= 1 && Number(r.month) <= 12;
+function fundFor(r, m) {
+  if (!hasFund(r)) return null;
+  const mm = String(Number(r.month)).padStart(2, '0');
+  let due = `${m.slice(0, 4)}-${mm}`;
+  if (due < m) due = `${Number(m.slice(0, 4)) + 1}-${mm}`;
+  // (fundFrom: el mes en que lo creaste o prendiste el apartado; los que ya existían: desde FUND_LAUNCH o desde que empiezan)
+  const from = r.fundFrom || [FUND_LAUNCH, r.startMonth || ''].sort().pop();
+  const start = [addMonths(due, -11), from].sort().pop();
+  if (m < start || skipped(r, due)) return null; // (antes de empezar a apartar, o ese año no se paga: como siempre)
+  const n = mIndex(due) - mIndex(start) + 1;
+  if (n <= 1) return null; // (no hay meses para apartar: se paga entero ese mes, como siempre)
+  const pays = S.transactions.filter((t) => t.recurringId === r.id && t.type === 'gasto' && billMonth(t) >= start && billMonth(t) <= due);
+  const plannedCur = recAmount(r);
+  return {
+    due, start, n, k: mIndex(m) - mIndex(start), // k = meses que ya apartaste antes de m
+    plannedCur, planned: toUSD(plannedCur, r.currency), share: toUSD(plannedCur, r.currency) / n,
+    paidMonth: pays.length ? pays.map(billMonth).sort()[0] : null, paidUSD: pays.reduce((s, t) => s + txUSD(t), 0),
+    dueDate: billDue(r, due),
+  };
+}
+// ¿Ese pago de un fijo anual ya lo cubre su apartado? (así no se descuenta dos veces)
+const fundOwns = (t, m) => { const r = t.recurringId && S.recurring.find((x) => x.id === t.recurringId); const f = r && fundFor(r, m); return !!f && billMonth(t) >= f.start && billMonth(t) <= f.due; };
+// Lo que el apartado de ese fijo le resta al mes m (null = ese mes no aparta nada)
+function fundItem(r, m, today = todayISO()) {
+  const f = fundFor(r, m);
+  if (!f) return null;
+  const close = f.paidMonth || f.due; // el mes en que se paga (normalmente, el mes en que vence)
+  if (m > close) return null;         // (ya pagado antes de que venza: no queda nada por apartar)
+  const before = f.share * f.k;
+  const when = monthLabel(f.due, 'long');
+  if (m < close) return { name: `${r.name} (vence en ${when})`, usd: f.share, state: 'fund', saved: before + f.share, target: f.planned };
+  const usd = Math.max(0, (f.paidMonth ? f.paidUSD : f.planned) - before);
+  if (f.paidMonth) return { name: r.name, usd, state: 'ok', date: S.transactions.filter((t) => t.recurringId === r.id && billMonth(t) === f.paidMonth).map((t) => t.date).sort().pop() };
+  return { name: `${r.name} (lo que falta)`, usd, state: f.dueDate && f.dueDate < today ? 'late' : 'pend', date: f.dueDate };
+}
+// En la lista de Fijos: cuánto se aparta por mes y cuánto llevás juntado
+function fundMeta(r) {
+  if (!hasFund(r)) return '';
+  const m = currentMonth(), f = fundFor(r, m);
+  if (!f) { const next = addMonths(m, 1); return fundFor(r, next) ? ` · se aparta desde ${monthLabel(next, 'long')}` : ''; }
+  const it = fundItem(r, m);
+  if (!it || it.state !== 'fund') return '';
+  const per = f.plannedCur / f.n;
+  return ` · apartás ${fmtIn(per, r.currency)} por mes (llevás ${fmtIn(per * (f.k + 1), r.currency)} de ${fmtIn(f.plannedCur, r.currency)})`;
+}
 // Facturas que, si quedaron sin pagar, siguen pendientes el mes siguiente: las del mes que se pagan el siguiente
 // y las de monto que cambia con día de vencimiento (luz, agua…). Lo demás (cuotas, ingresos ocasionales…) no se arrastra.
 const carriesOver = (r) => repeats(r) && freqOf(r) === 'mensual' && (isPayNext(r) || (isVar(r) && !!r.day));
@@ -1378,7 +1436,7 @@ function recurringRowHTML(r, month) {
   return `<div class="list-row act rec-row ${on ? '' : 'off'}">
     <label class="rec-check" title="Se repite"><input type="checkbox" data-repeat="${r.id}" ${on ? 'checked' : ''}><span></span></label>
     <div class="grow"><div class="name">${esc(r.name)}</div>
-      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}</div></div>
+      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}${fundMeta(r)}</div></div>
     <div class="val"><div class="money ${r.type === 'ingreso' ? 'up' : ''}">${isVar(r) ? '≈ ' : ''}${r.type === 'ingreso' ? '+' : '−'}${fmtIn(recAmount(r), r.currency)}${freqUnit(r) ? `<small class="muted">${freqUnit(r)}</small>` : ''}</div></div>
     ${status}
     <button class="btn sm ghost icon-only" data-action="editRecurring" data-id="${r.id}" title="Editar">${icon('settings', 16)}</button>
@@ -1437,6 +1495,8 @@ function recurringForm(r, preset = null) {
         options: [1, 2, 3, 4, 5, 6, 0].map((d) => [d, DIAS_SEMANA[d][0].toUpperCase() + DIAS_SEMANA[d].slice(1)]), hint: 'Se registra solo cada semana ese día.' },
       { name: 'month', label: 'Mes del año', type: 'select', value: r.month || Number(currentMonth().slice(5, 7)), showIf: (v) => v.freq === 'anual',
         options: Array.from({ length: 12 }, (_, i) => [i + 1, monthName(i + 1).replace(/^\w/, (c) => c.toUpperCase())]) },
+      { name: 'fund', label: 'Separar una parte cada mes hasta que venza (apartado)', type: 'checkbox', value: r.fund !== false, full: true, showIf: (v) => v.freq === 'anual' && v.type === 'gasto',
+        hint: 'Ej. un seguro anual de Bs 1.200: se separan Bs 100 por mes de lo que podés gastar, así el mes que vence no te descalabra.' },
       { name: 'day', label: 'Día del mes', value: r.day || '', placeholder: 'Vacío = sin día fijo', showIf: (v) => v.freq !== 'semanal', hint: 'Con día: se registra solo (si el monto cambia, sólo te avisa que vence). Sin día: te queda pendiente para marcar cuando pase.' },
       { name: 'active', label: 'Se repite', type: 'checkbox', value: repeats(r), full: true, hint: 'Desmarcalo si no se repite: queda guardado para registrarlo cuando pase.' },
       { name: 'sure', label: 'Es seguro (llega sí o sí todos los meses, como un sueldo)', type: 'checkbox', value: isSure(r), full: true, showIf: (v) => v.type === 'ingreso' },
@@ -1462,7 +1522,10 @@ function recurringForm(r, preset = null) {
         category: v.type === 'gasto' ? v.catGasto : v.catIngreso, day, countInPlan: v.type === 'ingreso' ? planChoice(v.countInPlan, v.sure) : undefined, active: !!v.active, sure: v.type === 'ingreso' ? !!v.sure : undefined,
         freq: freq === 'mensual' ? undefined : freq, weekday: freq === 'semanal' ? Number(v.weekday) : undefined, month: freq === 'anual' ? Number(v.month) : undefined,
         variable: v.variable && freq !== 'semanal' ? true : undefined,
-        payNext: v.payNext && freq === 'mensual' && v.type === 'gasto' ? true : undefined };
+        payNext: v.payNext && freq === 'mensual' && v.type === 'gasto' ? true : undefined,
+        fund: freq === 'anual' && v.type === 'gasto' && !v.fund ? false : undefined };
+      // Apartado: empieza el mes en que lo creás o lo volvés a prender (lo que ya estaba prendido sigue igual)
+      if (freq === 'anual' && v.type === 'gasto' && v.fund && (isNew || r.fund === false || freqOf(r) !== 'anual' || r.type !== 'gasto')) next.fundFrom = currentMonth();
       // Al crear un fijo o cambiarle cuándo toca, sólo se registra solo desde el próximo vencimiento
       // (si el día de este mes ya pasó, ya lo tenés en tu saldo; marcalo a mano si hace falta)
       const whenChanged = isNew || day !== r.day || freq !== freqOf(r) || next.weekday !== r.weekday || next.month !== r.month || (next.active && !repeats(r)) || !!next.payNext !== !!r.payNext;
@@ -2408,6 +2471,7 @@ const GLOSSARY = [
   ['Hoy podés gastar', 'Lo que te queda para gastos variables este mes, repartido entre los días que faltan. Antes se separan los fijos, los programados, las cuotas y el ahorro.'],
   ['Separado', 'Plata que ya está descontada de lo que podés gastar porque es para pagos que todavía no hiciste.'],
   ['Vencido', 'Pasó la fecha y sigue sin pagar. Queda separado hasta que lo pagues, y el pago cuenta para el mes al que correspondía.'],
+  ['Apartado para gastos anuales', 'Un gasto que se paga una vez al año (seguro, matrícula, impuesto) se separa en partes iguales todos los meses. Cuando vence, la plata ya está juntada y ese mes no se descalabra. Se puede apagar en cada fijo anual.'],
   ['Acumulado sin gastar', 'Lo que gastaste de menos hasta ayer frente a un ritmo parejo del mes. Es sólo informativo: no cambia ningún cálculo.'],
   ['Tope', 'El máximo que te ponés para una categoría en el mes. Se configura en <b>Presupuesto</b>.'],
   ['Ingreso seguro / a veces', 'El seguro (un sueldo) se cuenta desde el día 1. El "a veces" (un trabajo ocasional) se suma recién cuando entra.'],
@@ -6108,12 +6172,12 @@ function spendPlan() {
   const sum = (list) => list.reduce((s, t) => s + txUSD(t), 0);
   // Fijos que todavía faltan este mes. Anuales: sólo en su mes. Semanales: una vez por cada día que le falta en el mes
   const pendingRules = (type) => S.recurring.filter((r) => repeats(r) && r.type === type && dueIn(r, month) && (!r.startMonth || r.startMonth <= month)
-    && (freqOf(r) === 'semanal' || (!recurringTx(r, month) && !skipped(r, month))));
+    && (freqOf(r) === 'semanal' || (!recurringTx(r, month) && !skipped(r, month))) && !fundFor(r, month));
   const leftOf = (r) => (freqOf(r) !== 'semanal' ? recAmount(r)
     : weekDates(r, month).filter((d) => d >= today && d >= (r.startDate || '') && !weekTx(r, d) && !(r.skip || []).includes(d)).length * (Number(r.amount) || 0));
   // Detalle de cada parte (para "¿Cómo se calcula?"): los totales salen de sumar estas mismas listas
   // state: 'ok' = ya entró / ya pagado · 'pend' = falta · 'late' = venció sin pagar · 'skip' = no se cuenta (no suma)
-  const items = { income: [], fixed: [], sched: [], loans: [] };
+  const items = { income: [], fixed: [], sched: [], loans: [], funds: [] };
   const ruleName = (id) => S.recurring.find((r) => r.id === id)?.name;
   const weeksLeft = (r) => (freqOf(r) === 'semanal' ? Math.round(leftOf(r) / (Number(r.amount) || 1)) : 0);
   // Lo que ya pasó en el mes (los fijos semanales se juntan: "Cuota ×2")
@@ -6133,7 +6197,10 @@ function spendPlan() {
     if (!(usd > 0)) continue;
     items.income.push(countsInPlan(r) ? { name: r.name, usd, state: 'pend', weeks: weeksLeft(r) } : { name: r.name, usd, state: 'skip' });
   }
-  items.fixed.push(...grouped(txs.filter((t) => t.type === 'gasto' && t.recurringId), (t) => ruleName(t.recurringId) || t.note || t.category));
+  // (el pago de un fijo anual con apartado va en "Apartados", no acá)
+  items.fixed.push(...grouped(txs.filter((t) => t.type === 'gasto' && t.recurringId && !fundOwns(t, month)), (t) => ruleName(t.recurringId) || t.note || t.category));
+  // Apartados para gastos anuales: la parte de este mes (o, el mes en que vence, lo que falte)
+  for (const r of S.recurring) { const it = fundItem(r, month, today); if (it && it.usd > 0.004) items.funds.push(it); }
   for (const r of pendingRules('gasto')) {
     const usd = toUSD(leftOf(r), r.currency);
     if (!(usd > 0)) continue;
@@ -6181,13 +6248,14 @@ function spendPlan() {
   const income = total(items.income);
   // (los intereses de una cuenta remunerada no se suman: quedan adentro como ahorro, no son plata para gastar)
   const fixed = total(items.fixed);
+  const funds = total(items.funds);
   const sched = total(items.sched);
   const loanDue = total(items.loans);
   // Ahorro: lo que necesita por mes CADA meta con fecha, sumado. Sin metas con fecha: el % que elegiste
   const goals = S.goals.map((g) => ({ g, need: goalMath(g, P).needed })).filter((x) => x.need != null).map((x) => ({ name: x.g.name, need: Math.max(0, x.need) }));
   const rate = Number(S.settings.saveRate ?? 10);
   const save = goals.length ? goals.reduce((s, x) => s + x.need, 0) : Math.max(0, income * rate / 100);
-  const budget = income - fixed - sched - loanDue - save;
+  const budget = income - fixed - funds - sched - loanDue - save;
   const spentBefore = sum(txs.filter((t) => isVariable(t) && t.date < today));
   const spentToday = sum(txs.filter((t) => isVariable(t) && t.date === today));
   const daysLeft = daysInMonth(month) - new Date().getDate() + 1;
@@ -6195,8 +6263,10 @@ function spendPlan() {
   const spent = spentBefore + spentToday;
   // monthLeft < 0 = ya gastaste más de lo que tenías para todo el mes
   // Separado para pagos que todavía no hiciste (fijos, facturas, programados y cuotas): ya está descontado de lo que podés gastar
-  const reserved = [...items.fixed, ...items.sched, ...items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
-  return { income, fixed, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
+  const reserved = [...items.fixed, ...items.funds, ...items.sched, ...items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
+  // Lo que se aparta este mes para gastos anuales que vencen más adelante
+  const fundSaving = items.funds.filter((x) => x.state === 'fund').reduce((s, x) => s + x.usd, 0);
+  return { income, fixed, funds, fundSaving, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
 }
 
 /* ---------------- "Acumulado sin gastar" ----------------
@@ -6356,6 +6426,7 @@ function spendCardHTML() {
     <div class="meter"><div class="${tone}" style="width:${pct}%"></div></div>
     <div class="small muted money" style="margin-top:6px">Gastos variables: llevás ${L(p.spent)} de ${L(Math.max(0, p.budget))} · ${p.daysLeft === 1 ? 'último día' : `quedan ${p.daysLeft} días`}</div>
     ${p.reserved > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Separado para pagos pendientes: <b class="money">${L(p.reserved)}</b></button>` : ''}
+    ${p.fundSaving > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Apartado para gastos anuales: <b class="money">${L(p.fundSaving)}</b></button>` : ''}
     ${notCounted.length ? `<div class="small muted" style="margin-top:4px">Se suma cuando entre: ${notCounted.map((r) => esc(r.name)).join(', ')}</div>` : ''}
     <div class="spend-foot">
       <button class="link-btn" data-action="spendInfo">¿Cómo se calcula?</button>
@@ -6388,8 +6459,9 @@ function spendInfo() {
     const st = (x) => x.state === 'ok' ? `<small class="up">✓ ${kind === 'ingreso' ? 'entró' : 'pagado'}${x.n > 1 ? ` ×${x.n}` : ''}${x.date ? ` el ${fmtDate(x.date).slice(0, 5)}` : ''}</small>`
       : x.state === 'late' ? `<small class="warn-text">venció el ${fmtDate(x.date).slice(0, 5)}, sin pagar</small>`
       : x.state === 'skip' ? '<small class="muted">no se cuenta hasta que entre</small>'
+      : x.state === 'fund' ? `<small class="muted">apartado este mes · llevás ${L(x.saved)} de ${L(x.target)}</small>`
       : `<small class="muted">${x.weeks ? `falta${x.weeks > 1 ? 'n' : ''} ${x.weeks} ${x.weeks > 1 ? 'veces' : 'vez'}` : x.date ? `vence el ${fmtDate(x.date).slice(0, 5)}` : kind === 'ingreso' ? 'falta que entre' : 'falta pagar'}</small>`;
-    const order = { late: 0, pend: 1, ok: 2, skip: 3 };
+    const order = { late: 0, pend: 1, fund: 2, ok: 3, skip: 4 };
     return `<details class="calc-det"><summary class="calc-row"><span>${label} <span class="calc-n">${list.filter((x) => x.state !== 'skip').length}</span></span><b class="money">${L(usd)}</b></summary>
       <div class="calc-items">${[...list].sort((a, b) => order[a.state] - order[b.state] || b.usd - a.usd).map((x) => `<div class="calc-item ${x.state === 'skip' ? 'skip' : ''}"><span>${esc(x.name)} ${st(x)}</span><span class="money">${L(x.usd)}</span></div>`).join('')}</div></details>`;
   };
@@ -6408,6 +6480,7 @@ function spendInfo() {
         ${p.sched > 0 ? detRow('− Programados', p.sched, p.items.sched) : ''}
         ${laterSchedHTML(L)}
         ${p.loanDue > 0 ? detRow('− Cuotas de préstamos', p.loanDue, p.items.loans) : ''}
+        ${p.funds > 0 ? detRow('− Apartados para gastos anuales', p.funds, p.items.funds) : ''}
         ${p.goals.length ? p.goals.map((x) => row(`− Ahorro para "${esc(x.name)}"`, L(x.need))).join('') : row(`− Ahorro (${p.rate}%)`, L(p.save))}
         ${row('= Para gastos variables este mes', L(p.budget), 'total')}
         ${overMonth ? `
