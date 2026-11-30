@@ -510,6 +510,144 @@
     eq(s.income, 0.001 * 50000 + 10, 'Ingresos por intereses/dividendos');
   });
 
+  /* ---------------- Renta fija automática ---------------- */
+  const G10 = 'Renta fija automática';
+  const hold = (o) => { const h = { id: o.id || `h${++n}`, symbol: o.symbol, name: o.name || '', assetType: o.assetType || 'etf', platform: '', quantity: 1, avgCost: 1, price: 100, trades: [], ...o }; S.holdings.push(h); return h; };
+  caso(G10, 'ETFs de bonos y letras del Tesoro van a renta fija por defecto', () => {
+    fresh();
+    hold({ id: 'a', symbol: 'SGOV' }); hold({ id: 'b', symbol: 'xyz1', name: 'iShares 0-3 Month Treasury Bond ETF' });
+    hold({ id: 'c', symbol: 'VOO', name: 'Vanguard S&P 500 ETF' }); hold({ id: 'd', symbol: 'BNDX', name: 'Total International Bond', assetType: 'accion' });
+    hold({ id: 'e', symbol: 'GLD', assetType: 'oro' });
+    const cls = Object.fromEntries(planItems().filter((x) => x.sub !== 'cuenta').map((x) => [x.id, x.cls]));
+    eq(cls, { a: 'fija', b: 'fija', c: 'variable', d: 'variable', e: 'diversificador' }, 'Categorías');
+  });
+  caso(G10, 'Lo que cambiaste a mano no se toca', () => {
+    fresh();
+    hold({ id: 'a', symbol: 'TLT' });
+    S.plan = { classes: { a: 'variable' } };
+    eq(planItems().find((x) => x.id === 'a').cls, 'variable', 'Sigue como la elegiste');
+    eq(planItems().find((x) => x.id === 'a').def, 'fija', 'La automática sería renta fija');
+  });
+
+  /* ---------------- Importación sin duplicados ---------------- */
+  const G11 = 'Importación sin duplicados';
+  function conSpy(extra = []) {
+    fresh();
+    const h = hold({ id: 'spy', symbol: 'SPY', quantity: 0, avgCost: 0, price: 600 });
+    changeTrades(h, () => [{ id: 'm1', date: '2026-10-01', side: 'compra', qty: 1, price: 500, fee: 0 }, ...extra]);
+    return h;
+  }
+  const lines = (arr) => parseImport(JSON.stringify(arr)).lots;
+  caso(G11, 'Nueva, ya existe, parecida y repetida en el texto', () => {
+    conSpy();
+    const L = lines([
+      { symbol: 'SPY', quantity: 1, avgCost: 500, purchaseDate: '2026-10-01' },         // igual a la guardada
+      { symbol: 'SPY', quantity: 1.003, avgCost: 500, purchaseDate: '2026-10-01' },     // misma fecha, cantidad casi igual
+      { symbol: 'SPY', quantity: 1, avgCost: 500, purchaseDate: '2026-10-03' },         // misma, 2 días después
+      { symbol: 'SPY', quantity: 2, avgCost: 520, purchaseDate: '2026-10-20' },         // nueva
+      { symbol: 'SPY', quantity: 2, avgCost: 520, purchaseDate: '2026-10-20' },         // repetida en el texto
+      { symbol: 'SPY', type: 'sell', quantity: 1, avgCost: 500, purchaseDate: '2026-10-01' }, // otra operación: nueva
+    ]);
+    const c = classifyImport(L);
+    eq(L.map((l) => c.get(l.i).st), ['exists', 'similar', 'similar', 'new', 'exists', 'new'], 'Estados');
+  });
+  caso(G11, 'Tolerancias: 0,5% en cantidad y US$ 0,05 en total', () => {
+    conSpy();
+    const L = lines([{ symbol: 'SPY', quantity: 1.0001, avgCost: 499.99, purchaseDate: '2026-10-01' }, { symbol: 'SPY', quantity: 1, avgCost: 500.1, purchaseDate: '2026-10-01' }]);
+    const c = classifyImport(L);
+    eq(L.map((l) => c.get(l.i).st), ['exists', 'similar'], 'Dentro y fuera de la tolerancia');
+  });
+  caso(G11, 'Reemplazar todo lo importado: no compara ni conserva lo importado antes', () => {
+    conSpy([{ id: 'i1', date: '2026-10-10', side: 'compra', qty: 3, price: 510, fee: 0, src: 'chat' }]);
+    const L = lines([{ symbol: 'SPY', quantity: 3, avgCost: 510, purchaseDate: '2026-10-10' }]);
+    eq(classifyImport(L).get(L[0].i).st, 'exists', 'Sin reemplazar: ya existe');
+    eq(classifyImport(L, { replaceAll: true }).get(L[0].i).st, 'new', 'Reemplazando: nueva');
+    const g = { k: 0, symbol: 'SPY', platform: '', lots: L, h: S.holdings[0] };
+    const res = planImportAll([g], { replaceAll: true, [`inc_${L[0].i}`]: true });
+    eq(res[0].removed, ['i1'], 'Se borra sólo la importada');
+    eq(res[0].q, 4, 'Queda la manual (1) + la importada de nuevo (3)');
+  });
+
+  /* ---------------- Ajustes de saldo con motivo ---------------- */
+  const G12 = 'Ajustes de saldo con motivo';
+  caso(G12, 'Gasto/ingreso que olvidé: cuentan como propios', () => {
+    fresh();
+    const a = S.accounts[0];
+    const g = balanceFixTx(a, -100, 'gasto').tx, i = balanceFixTx(a, 50, 'ingreso').tx;
+    eq([g.type, nonFlow(g), txKind(g), i.type, nonFlow(i)], ['gasto', false, 'variable', 'ingreso', false], 'Propios');
+  });
+  caso(G12, 'Interés de la cuenta: va a rendimientos de inversión', () => {
+    fresh();
+    const t = balanceFixTx(S.accounts[0], 12, 'interes').tx;
+    eq([t.type, t.category, isInvIncome(t), nonFlow(t)], ['ingreso', 'Intereses', true, true], 'Rendimiento');
+  });
+  caso(G12, 'Diferencia de cambio y corrección sin efecto: no cuentan en nada', () => {
+    base();
+    const before = JSON.stringify([spendPlan().budget, spendPlan().spent, monthStats('2026-11')]);
+    for (const [d, r] of [[-200, 'fx'], [150, 'fx'], [-80, 'none'], [30, 'none']]) { const t = balanceFixTx(S.accounts[0], d, r).tx; t.date = '2026-11-14'; S.transactions.push(t); applyTx(t, 1); }
+    eq(JSON.stringify([spendPlan().budget, spendPlan().spent, monthStats('2026-11')]), before, 'Presupuesto, gasto y ahorro iguales');
+    eq(S.accounts[0].balance, 20000 - 200 + 150 - 80 + 30, 'El saldo sí cambia');
+  });
+  caso(G12, 'Motivo que no corresponde con la diferencia: avisa', () => {
+    fresh();
+    yes(balanceFixTx(S.accounts[0], 100, 'gasto').error, 'Entró plata y elegiste gasto');
+    yes(balanceFixTx(S.accounts[0], -100, 'ingreso').error, 'Salió plata y elegiste ingreso');
+    yes(balanceFixTx(S.accounts[0], -100, 'interes').error, 'Interés que resta');
+  });
+
+  /* ---------------- Retención en dividendos ---------------- */
+  const G13 = 'Retención en dividendos';
+  caso(G13, 'Bruto − retención = neto, y a la cuenta entra el neto', () => {
+    const h = btc();
+    const r = addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-10', gross: 100, whPct: 15, accountId: 'us' });
+    eq([r.trade.gross, r.trade.wh, r.trade.cash, r.trade.whPct], [100, 15, 85, 15], 'Bruto, retención, neto, %');
+    eq(S.accounts.find((a) => a.id === 'us').balance, 85, 'Entró el neto');
+    addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-11', gross: 40, whAmt: 4 });
+    const inc = invIncomeIn(h, '2026-11');
+    eq([inc.gross, inc.wh, inc.cash], [140, 19, 121], 'Informe: bruto, retención y neto del mes');
+  });
+  caso(G13, 'Retención mayor o igual al bruto: avisa', () => {
+    const h = btc();
+    yes(typeof addInvIncome(h, { kind: 'dividendo', cash: true, gross: 10, whAmt: 10 }) === 'string', 'Error');
+  });
+  caso(G13, 'Retención por defecto: la del activo o la de la plataforma', () => {
+    const h = btc();
+    eq(whDefault(h), null, 'Sin nada guardado');
+    S.whPlatforms = { map: { exchange: 30 }, u: 'x' };
+    eq(whDefault(h), 30, 'La de la plataforma');
+    h.whPct = 15;
+    eq(whDefault(h), 15, 'La del activo gana');
+  });
+  caso(G13, 'Dividendos de antes (sin bruto): bruto = neto, retención 0', () => {
+    const h = btc();
+    changeTrades(h, (l) => [...l, { id: 'old', date: '2026-11-05', side: 'dividendo', qty: 0, price: 0, fee: 0, usd: 7, cash: 7 }]);
+    eq(invIncomeIn(h, '2026-11'), { units: 0, unitsUSD: 0, cash: 7, gross: 7, wh: 0, total: 7 }, 'Compatibilidad');
+  });
+
+  /* ---------------- Ganancia realizada ---------------- */
+  const G14 = 'Ganancia realizada';
+  caso(G14, 'Venta: (precio de venta − precio promedio) × cantidad − comisión', () => {
+    const h = btc([
+      { id: 'b1', date: '2026-10-01', side: 'compra', qty: 1, price: 100, fee: 0 },
+      { id: 'b2', date: '2026-10-02', side: 'compra', qty: 1, price: 200, fee: 0 },
+      { id: 's1', date: '2026-10-05', side: 'venta', qty: 1, price: 180, fee: 2 },
+    ]);
+    eq(h.trades.find((t) => t.id === 's1').realized, 28, 'Guardada en la venta');
+    eq(realizedMap(h).get('s1'), 28, 'Calculada');
+    eq([h.avgCost, h.quantity], [150, 1], 'El promedio y la cantidad no cambian por esto');
+  });
+  caso(G14, 'Ventas viejas sin el dato guardado: se calcula igual', () => {
+    const h = btc([{ id: 'b1', date: '2026-10-01', side: 'compra', qty: 2, price: 100, fee: 0 }, { id: 's1', date: '2026-10-05', side: 'venta', qty: 1, price: 90, fee: 0 }]);
+    delete h.trades.find((t) => t.id === 's1').realized;
+    eq(realizedMap(h).get('s1'), -10, 'Pérdida realizada');
+  });
+  caso(G14, 'Con unidades recibidas sin costo, lo vendido lleva esa proporción con costo 0', () => {
+    const h = btc([{ id: 'b1', date: '2026-10-01', side: 'compra', qty: 1, price: 100, fee: 0 }]);
+    addInvIncome(h, { kind: 'interes', date: '2026-10-02', qty: 1 });
+    changeTrades(h, (l) => [...l, { id: 's1', date: '2026-10-05', side: 'venta', qty: 1, price: 150, fee: 0 }]);
+    eq(realizedMap(h).get('s1'), 150 - 50, 'Costo de lo vendido: la mitad comprada');
+  });
+
   /* ---------------- Aviso de respaldo ---------------- */
   const G7 = 'Aviso de respaldo';
   // Simula el estado de la sincronización en este teléfono y lo deja como estaba

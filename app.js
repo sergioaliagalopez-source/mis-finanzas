@@ -220,7 +220,7 @@ function defaultState() {
       localCurrency: 'BOB', displayCurrency: 'USD', arsRateType: 'bolsa', bobRateType: 'oficial', autoRates: true,
       rates: { USD: 1 }, ratesUpdated: null, finnhubKey: '', lastRefresh: null,
       lastBackup: null, privacy: false, view: 'resumen', txMonth: '', txAccount: '',
-      aiKey: '', defaultAccountId: '', blendApy: null, blendUpdated: null,
+      aiKey: '', defaultAccountId: '', blendApy: null, blendUpdated: null, twelveKey: '',
     },
     // Instalación nueva: vacía (sin datos de nadie). Cada uno agrega sus cuentas, inversiones y fijos
     accounts: [acc('Efectivo', 'efectivo', '', 'BOB')],
@@ -250,6 +250,7 @@ function migrate(s) {
   if (!s.priceLog || typeof s.priceLog !== 'object' || Array.isArray(s.priceLog)) s.priceLog = {};
   if (!Array.isArray(s.balanceLog)) s.balanceLog = [];
   if (!s.priceHist || typeof s.priceHist !== 'object' || Array.isArray(s.priceHist)) s.priceHist = {};
+  if (!s.priceManual || typeof s.priceManual !== 'object' || Array.isArray(s.priceManual)) s.priceManual = {}; // { 'SPY|2026-11-03': true }: precios cargados a mano
   for (const a of s.accounts) {
     if (a.apy == null) Object.assign(a, { apy: 0, apySource: 'manual', apyOffset: 0, apyAccrue: false, apyLastAccrual: '' });
   }
@@ -434,7 +435,8 @@ function totals() {
 const INV_INCOME_CATS = new Set(['Intereses', 'Dividendos']);
 const isInvIncome = (t) => t.type === 'ingreso' && !!(t.invIncome || INV_INCOME_CATS.has(t.category));
 // Lo que no es gasto ni ingreso "normal": inversiones, préstamos, lo que pagó tu familia y rendimientos de inversión
-const nonFlow = (t) => !!(t.investment || t.loan || t.familyPaid || isInvIncome(t));
+// (balFix: una corrección de saldo por diferencia de cambio o sin efecto: no es gasto ni ingreso)
+const nonFlow = (t) => !!(t.investment || t.loan || t.familyPaid || t.balFix || isInvIncome(t));
 
 // Tipo de cambio de un día, de lo que la app guardó cada día. est = estimado (no hay dato cerca de esa fecha)
 function rateAt(cur, date) {
@@ -2475,6 +2477,7 @@ const GLOSSARY = [
   ['Hoy podés gastar', 'Lo que te queda para gastos variables este mes, repartido entre los días que faltan. Antes se separan los fijos, los programados, las cuotas y el ahorro.'],
   ['Separado', 'Plata que ya está descontada de lo que podés gastar porque es para pagos que todavía no hiciste.'],
   ['Vencido', 'Pasó la fecha y sigue sin pagar. Queda separado hasta que lo pagues, y el pago cuenta para el mes al que correspondía.'],
+  ['Ganancia realizada', 'Lo que ganaste (o perdiste) en lo que ya vendiste: lo cobrado menos la comisión menos lo que te había costado (al precio promedio). La no realizada es la de lo que todavía tenés.'],
   ['Interés / Recompensa', 'Lo que te paga una plataforma por tener un activo (Earn, staking, intereses). Suma unidades sin costo: no cambia tu precio promedio de compra ni lo invertido. Si no sabés cuánto fue, usá "Ajustar a saldo real" en el historial del activo.'],
   ['Apartado para gastos anuales', 'Un gasto que se paga una vez al año (seguro, matrícula, impuesto) se separa en partes iguales todos los meses. Cuando vence, la plata ya está juntada y ese mes no se descalabra. Se puede apagar en cada fijo anual.'],
   ['Acumulado sin gastar', 'Lo que gastaste de menos hasta ayer frente a un ritmo parejo del mes. Es sólo informativo: no cambia ningún cálculo.'],
@@ -2504,7 +2507,10 @@ function viewAjustes() {
       <p class="small" style="color:var(--text-2);margin-top:0">Las criptomonedas se actualizan solas. Para acciones y ETF hace falta una clave gratis de
         <a href="https://finnhub.io/register" target="_blank" rel="noopener">Finnhub</a>.</p>
       <div class="form-row"><input type="password" id="setFinnhub" value="${esc(s.finnhubKey)}" placeholder="Clave de Finnhub" autocomplete="off"></div>
-      <button class="btn" data-action="saveKey">Guardar clave</button>
+      <p class="small" style="color:var(--text-2);margin:6px 0">Para completar solos los <b>cierres de días anteriores</b> (desde tu primera compra): el plan gratis de Finnhub puede no incluirlos; con una clave gratis de
+        <a href="https://twelvedata.com/pricing" target="_blank" rel="noopener">Twelve Data</a> sí. Sin claves, podés cargar el cierre de un día a mano en el historial del activo; los días sin precio usan el último conocido (marcado como estimado).</p>
+      <div class="form-row"><input type="password" id="setTwelve" value="${esc(s.twelveKey || '')}" placeholder="Clave de Twelve Data (opcional)" autocomplete="off"></div>
+      <button class="btn" data-action="saveKey">Guardar claves</button>
     </section>
 
     <section class="card" id="importar">
@@ -4096,6 +4102,9 @@ function mergeRemote(R) {
   // Precios guardados día por día y correcciones de saldo: se juntan los de los dos dispositivos
   for (const [d, px] of Object.entries(R.priceLog || {})) S.priceLog[d] = { ...px, ...(S.priceLog?.[d] || {}) };
   S.priceHist = { ...(R.priceHist || {}), ...(S.priceHist || {}) };
+  S.priceManual = { ...(R.priceManual || {}), ...(S.priceManual || {}) };
+  // Retención por defecto de cada plataforma: gana la versión editada más tarde
+  if ((R.whPlatforms?.u || '') > (S.whPlatforms?.u || '')) S.whPlatforms = JSON.parse(JSON.stringify(R.whPlatforms));
   const seenFix = new Set((S.balanceLog || []).map((x) => x.id));
   for (const x of R.balanceLog || []) if (!seenFix.has(x.id)) S.balanceLog.push(x);
   // Topes: gana la versión editada más tarde (así un tope borrado no vuelve); sin marcas (datos viejos), se juntan
@@ -4880,6 +4889,11 @@ const PLAN_LEVELS = {
 const PLAN_CLASSES = [['emergencia', 'Fondo de emergencia'], ['pendiente', 'Pendiente de invertir'], ['fija', 'Renta fija'], ['variable', 'Renta variable'], ['diversificador', 'Diversificador'], ['fuera', 'No cuenta']];
 const PLAN_COLORS = { fija: 'var(--c3)', variable: 'var(--c2)', diversificador: 'var(--c4)' };
 const STABLES = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'FDUSD', 'TUSD', 'USDP', 'PYUSD']);
+// ETFs de bonos y letras del Tesoro: renta fija por defecto (se puede cambiar a mano en "Mover cada activo o cuenta a otra categoría").
+// Sólo cambia la categoría POR DEFECTO: lo que elegiste a mano (plan.classes) no se toca
+const BOND_ETFS = new Set(['SGOV', 'BIL', 'SHV', 'TFLO', 'USFR', 'BND', 'AGG', 'TLT', 'IEF', 'SHY', 'VGSH', 'VGIT', 'BSV', 'BIV', 'GOVT', 'SCHO', 'SCHR', 'VCIT', 'LQD', 'TIP']);
+const BOND_WORDS = /treasury|bond|t-bill|aggregate|fixed income/i;
+const isBondEtf = (h) => BOND_ETFS.has(String(h.symbol || '').toUpperCase().trim()) || (h.assetType === 'etf' && BOND_WORDS.test(h.name || ''));
 const planOf = () => S.plan || (S.plan = {});
 const touchPlan = () => { planOf().u = new Date().toISOString(); };
 const levelOf = (x) => (x == null ? null : x < 0.35 ? 'conservador' : x < 0.55 ? 'moderado' : x < 0.75 ? 'crecimiento' : 'arriesgado');
@@ -4898,7 +4912,7 @@ function planItems() {
   for (const h of S.holdings) {
     const usd = holdingValue(h);
     if (!(usd > 0)) continue;
-    const def = STABLES.has(h.symbol) ? 'pendiente' : h.assetType === 'oro' ? 'diversificador' : 'variable';
+    const def = STABLES.has(h.symbol) ? 'pendiente' : isBondEtf(h) ? 'fija' : h.assetType === 'oro' ? 'diversificador' : 'variable';
     // Dentro de la renta variable: ETF amplio, acción individual o cripto (para ver qué tan concentrada está)
     const sub = h.assetType === 'etf' ? 'etf' : h.assetType === 'accion' ? 'accion' : h.assetType === 'cripto' ? 'cripto' : 'otro';
     items.push({ id: h.id, name: h.symbol, kind: ASSET_TYPES[h.assetType] || '', usd, def, cls: cls[h.id] || def, sub });
@@ -4982,7 +4996,8 @@ function viewMiPlan() {
   const eLow = eGoal > 0 && eNow < eGoal;
   const real = A.invested > 0 ? { fija: A.pct('fija'), variable: A.pct('variable'), diversificador: A.pct('diversificador') } : null;
   const adv = T && real ? planAdvice(T, A) : null;
-  const clsOpts = (x) => PLAN_CLASSES.map(([v, l]) => `<option value="${v}" ${x.cls === v ? 'selected' : ''}>${l}</option>`).join('');
+  // (la que elegiría la app sola dice "automática")
+  const clsOpts = (x) => PLAN_CLASSES.map(([v, l]) => `<option value="${v}" ${x.cls === v ? 'selected' : ''}>${l}${v === x.def ? ' (automática)' : ''}</option>`).join('');
   const note = (k, label, ph) => `<label class="plan-note"><span>${label}</span><textarea data-plan-note="${k}" rows="3" placeholder="${esc(ph)}">${esc(P.notes?.[k] || '')}</textarea></label>`;
   return `
   ${eLow ? `<div class="banner plan-first">${icon('shield', 16)} <b>Completá tu fondo de emergencia antes de invertir más.</b> Te faltan <span class="money">${fmtMoney(eGoal - eNow)}</span></div>` : ''}
@@ -5644,11 +5659,85 @@ function syncPriceHistory({ onStep } = {}) {
         }
         if (ok) { const c = hist[j.key]; hist[j.key] = { from: c && c.from < j.need ? c.from : j.need, to: today, at: new Date().toISOString() }; }
       }
+      // Acciones y ETF: cierres diarios desde la primera compra (Finnhub, si tu plan lo permite; si no, Twelve Data con su clave gratis).
+      // Los días que cargaste a mano no se pisan. Sin claves, no se baja nada (queda el precio a mano + el último precio conocido)
+      const fhKey = (S.settings.finnhubKey || '').trim(), tdKey = (S.settings.twelveKey || '').trim();
+      if (fhKey || tdKey) {
+        const minStk = isoOf(Date.now() - 400 * 864e5), yday = isoOf(Date.now() - 864e5);
+        for (const h of S.holdings) {
+          if ((h.coingeckoId || '').trim() || !isStockLike(h)) continue;
+          const first = firstHoldDate(h);
+          if (!first) continue;
+          const key = `stk|${h.symbol}`, need = first < minStk ? minStk : first, cov = hist[key];
+          if (need > yday) continue;
+          const ranges = !cov ? [[need, yday]] : [...(need < cov.from ? [[need, cov.from]] : []), ...(cov.to < yday ? [[cov.to, yday]] : [])];
+          for (const [a, b] of ranges) {
+            onStep?.(`Bajando precios de ${h.symbol}…`);
+            const r = await fetchStockCloses(h.symbol, a, b, fhKey, tdKey);
+            if (!r) continue;
+            for (const [d, p] of Object.entries(r.days)) if (!S.priceManual?.[`${h.symbol}|${d}`]) logPrices(d, { [h.symbol]: p });
+            if (Object.keys(r.days).length) changed = true;
+            const c = hist[key];
+            hist[key] = { from: c && c.from < a ? c.from : a, to: c && c.to > b ? c.to : b, at: new Date().toISOString(), src: r.src };
+          }
+        }
+      }
     } while (priceHistAgain);
     if (changed) save(false);
     return changed;
   })().catch((e) => { console.warn(e); return false; }).finally(() => { priceHistRun = null; });
   return priceHistRun;
+}
+const isStockLike = (h) => h.assetType === 'etf' || h.assetType === 'accion';
+// Cierres diarios de una acción o ETF entre dos fechas: { days: { 'AAAA-MM-DD': precio }, src } o null si no se pudo
+async function fetchStockCloses(sym, from, to, fhKey, tdKey) {
+  if (fhKey) {
+    try {
+      const f = Math.floor(Date.parse(`${from}T00:00:00Z`) / 1000), t = Math.floor(Date.parse(`${to}T23:59:59Z`) / 1000);
+      const j = await getJSON(`https://finnhub.io/api/v1/stock/candle?symbol=${encodeURIComponent(sym)}&resolution=D&from=${f}&to=${t}&token=${encodeURIComponent(fhKey)}`, 15000);
+      if (j?.s === 'ok' && Array.isArray(j.c) && Array.isArray(j.t)) {
+        const days = {};
+        j.t.forEach((ts, i) => { if (j.c[i] > 0) days[new Date(ts * 1000).toISOString().slice(0, 10)] = j.c[i]; });
+        return { days, src: 'Finnhub' };
+      }
+      if (j?.s === 'no_data') return { days: {}, src: 'Finnhub' };
+    } catch (e) { /* el plan gratis de Finnhub puede no incluir el historial: se prueba con Twelve Data */ }
+  }
+  if (tdKey) {
+    try {
+      const j = await getJSON(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(sym)}&interval=1day&start_date=${from}&end_date=${to}&outputsize=5000&apikey=${encodeURIComponent(tdKey)}`, 20000);
+      if (Array.isArray(j?.values)) {
+        const days = {};
+        for (const v of j.values) { const d = String(v.datetime || '').slice(0, 10), p = Number(v.close); if (d && p > 0) days[d] = p; }
+        return { days, src: 'Twelve Data' };
+      }
+      if (j?.status === 'error' && /no data/i.test(j.message || '')) return { days: {}, src: 'Twelve Data' };
+      console.warn('Twelve Data:', j?.message);
+    } catch (e) { console.warn(e); }
+    finally { await new Promise((r) => setTimeout(r, 8000)); } // (el plan gratis permite 8 pedidos por minuto)
+  }
+  return null;
+}
+// Cargar a mano el precio de cierre de un día (cuando no hay de dónde bajarlo)
+function priceDayForm(h) {
+  openForm({
+    title: `Precio de ${h.symbol} de un día`,
+    fields: [
+      { type: 'html', html: '<p class="small" style="margin:0;color:var(--text-2)">Para los días sin precio, el informe usa el último precio conocido (marcado como estimado). Si sabés el cierre de un día, cargalo acá.</p>' },
+      { name: 'date', label: 'Fecha', type: 'date', value: isoOf(Date.now() - 864e5), required: true },
+      { name: 'price', label: 'Precio de cierre (USD)', type: 'number', value: '', required: true, placeholder: 'ej. 512,30' },
+    ],
+    submitLabel: 'Guardar precio',
+    onSubmit: (v) => {
+      if (!v.date || v.date > todayISO()) return 'Elegí un día de hoy o de antes.';
+      if (!(v.price > 0)) return 'El precio tiene que ser mayor a 0.';
+      logPrices(v.date, { [h.symbol]: v.price });
+      S.priceManual = S.priceManual || {};
+      S.priceManual[`${h.symbol}|${v.date}`] = true;
+      save(); render();
+      toast(`Precio de ${h.symbol} del ${fmtDate(v.date)} guardado ✓`);
+    },
+  });
 }
 // Si cambia el ID de CoinGecko (o el símbolo), los precios guardados de ese activo se vuelven a bajar completos
 function resetPriceHistory(h) {
@@ -5680,13 +5769,27 @@ async function buildReport(fromM, toM, onStep) {
   };
   const weekday = (d) => new Date(d + 'T12:00:00').toLocaleDateString('es-AR', { weekday: 'long' });
   const accName = (t) => (t.familyPaid ? 'Lo pagó tu familia' : accOf(t.accountId)?.name || '');
-  const group = (t) => (t.type === 'transferencia' ? 'Transferencia' : t.familyPaid ? 'Pagado por la familia' : t.loan ? 'Préstamo'
+  const group = (t) => (t.type === 'transferencia' ? 'Transferencia' : t.balFix === 'fx' ? 'Diferencia de cambio' : t.balFix ? 'Corrección de saldo' : t.familyPaid ? 'Pagado por la familia' : t.loan ? 'Préstamo'
     : t.investment || isInvIncome(t) ? 'Inversión' : t.adjust ? 'Ajuste de saldo' : 'Propio');
   const ownFlow = (t) => t.type !== 'transferencia' && !nonFlow(t); // gastos e ingresos propios (incluye ajustes)
+  const logDays = Object.keys(S.priceLog || {}).sort();
   const priceOn = (h, d) => {
     const px = S.priceLog?.[d]?.[h.symbol] ?? histByDay[d]?.px?.[h.symbol];
-    if (px != null) return { p: px, src: h.coingeckoId ? 'CoinGecko' : 'Guardado por la app' };
+    if (px != null) {
+      const stk = S.priceHist?.[`stk|${h.symbol}`];
+      return { p: px, src: S.priceManual?.[`${h.symbol}|${d}`] ? 'Cargado a mano' : h.coingeckoId ? 'CoinGecko' : stk && d >= stk.from && d <= stk.to && stk.src ? stk.src : 'Guardado por la app' };
+    }
     if (d === today && Number(h.price)) return { p: Number(h.price), src: 'Guardado por la app' };
+    // Sin precio ese día: el último precio conocido. En acciones/ETF un fin de semana es el cierre del viernes (no es estimado);
+    // cualquier otro día queda marcado como "estimado" (no como "sin precio")
+    for (let i = logDays.length - 1; i >= 0; i--) {
+      if (logDays[i] >= d) continue;
+      const p = S.priceLog[logDays[i]]?.[h.symbol];
+      if (p == null) continue;
+      const wd = new Date(`${d}T12:00:00`).getDay();
+      if (isStockLike(h) && (wd === 0 || wd === 6) && Date.parse(d) - Date.parse(logDays[i]) <= 3 * 864e5) return { p, src: 'Último cierre (fin de semana)' };
+      return { p, src: 'Estimado (último precio conocido)', est: true };
+    }
     return null;
   };
   const quality = []; // avisos de datos incompletos o estimados (para todo el período)
@@ -5764,20 +5867,23 @@ async function buildReport(fromM, toM, onStep) {
       const lastTx = S.transactions.filter((t) => (t.accountId === x.accountId || t.toAccountId === x.accountId) && t.date < x.date).map((t) => t.date).sort().pop();
       monthQuality.push(`El saldo de ${acc?.name || 'una cuenta'} bajó ${fmtIn(-x.delta, x.currency || acc?.currency)}${lastTx ? ` entre el ${fmtDate(lastTx)} y el ${fmtDate(x.date)}` : ` el ${fmtDate(x.date)}`} sin movimientos registrados. ¿Querés agregarlos?`);
     }
+    const fixes = txs.filter((t) => t.balFix);
+    if (fixes.length) monthQuality.push(`${fixes.length} corrección(es) de saldo que no cuentan como gasto ni ingreso (diferencia de cambio o error de carga): están en su propio grupo.`);
     if (adjusts.length) monthQuality.push(`${adjusts.length} movimiento(s) de "Ajuste de saldo": plata que entró o salió sin registrar el detalle.`);
     if (fxEst) monthQuality.push(`${fxEst} movimiento(s) en otra moneda usan un tipo de cambio estimado (no había dato guardado de ese día).`);
     // Inversiones: cantidad sólo desde las compras (o el saldo inicial), precio de cada día o "sin precio"
     const invDaily = [], holdRows = [];
-    let noPrice = 0;
+    let noPrice = 0, estPrice = 0;
     for (const h of S.holdings) {
       const tradesM = (h.trades || []).filter((x) => x.date?.startsWith(m));
-      let prevP = null, prevD = null, first = null, last = null, sinPrecio = 0;
+      let prevP = null, prevD = null, first = null, last = null, sinPrecio = 0, estimados = 0;
       for (let d = 1; d <= nDays; d++) {
         const iso = `${m}-${String(d).padStart(2, '0')}`;
         const q = qtyAt(h, iso);
         if (!(q > 0) && !tradesM.some((x) => x.date === iso)) { prevP = null; continue; }
         const pr = priceOn(h, iso);
         if (!pr) { noPrice++; sinPrecio++; }
+        if (pr?.est) { estPrice++; estimados++; }
         const p = pr?.p ?? null;
         const ch = p != null && prevP != null && prevD === addDays(iso, -1) ? R2((p / prevP - 1) * 100) : null;
         invDaily.push({ fecha: iso, activo: h.symbol, cantidad: q, precio: p != null ? Math.round(p * 100) / 100 : null, variacion: ch,
@@ -5801,14 +5907,17 @@ async function buildReport(fromM, toM, onStep) {
         variacionPrecio: first && last ? R2((last.p / first.p - 1) * 100) : null,
         gananciaMesUSD: gain != null ? R2(gain) : inc.total ? R2(inc.total) : null, rendimientoMes: gain != null && base > 0 ? R2((gain / base) * 100) : null,
         gananciaPrecioUSD: gain != null ? R2(gain - inc.total) : null, ingresosInteresUSD: inc.total ? R2(inc.total) : 0,
-        recibidoSinCosto: inc.units || 0, dividendosEfectivoUSD: inc.cash ? R2(inc.cash) : 0,
+        gananciaRealizadaUSD: (() => { const rm = realizedMap(h); return R2(tradesM.filter((x) => x.side === 'venta').reduce((s, x) => s + (rm.get(x.id) || 0), 0)); })(),
+        recibidoSinCosto: inc.units || 0, dividendosBrutoUSD: inc.gross ? R2(inc.gross) : 0, retencionUSD: inc.wh ? R2(inc.wh) : 0, dividendosEfectivoUSD: inc.cash ? R2(inc.cash) : 0,
         precioPromedio: Number(h.avgCost) || null, rendimientoCompra: Number(h.avgCost) > 0 && last ? R2((last.p / Number(h.avgCost) - 1) * 100) : null,
         valorFinUSD: vEnd != null ? R2(vEnd) : null, valorFinLocal: vEnd != null ? R2(convertAt(vEnd, 'USD', cur, lastD).v) : null,
-        nota: [undatedBase(h) && `${fmtNum(baseQty(h))} sin fecha de compra (no contados)`, tradesM.some((x) => x.src === 'importado') && 'incluye cantidades importadas', !last && 'sin precio en el mes', last && sinPrecio && `${sinPrecio} día(s) sin precio`].filter(Boolean).join('; ') });
+        nota: [undatedBase(h) && `${fmtNum(baseQty(h))} sin fecha de compra (no contados)`, tradesM.some((x) => x.src === 'importado') && 'incluye cantidades importadas', !last && 'sin precio en el mes', last && sinPrecio && `${sinPrecio} día(s) sin precio`, estimados && `${estimados} día(s) con precio estimado (último conocido)`].filter(Boolean).join('; ') });
     }
-    if (noPrice) monthQuality.push(`${noPrice} día(s) de inversiones sin precio guardado (acciones/ETF de días en que no se actualizaron los precios).`);
-    const trades = S.holdings.flatMap((h) => (h.trades || []).filter((x) => x.date?.startsWith(m)).map((x) => ({ fecha: x.date, activo: h.symbol, operacion: tradeLabel(x),
-      cantidad: x.qty, precio: x.price || 0, comision: x.fee || 0, totalUSD: x.side === 'ajuste' ? 0 : isIncomeTrade(x) ? R2(incomeUSD(h, x)) : R2(x.qty * x.price + (x.side === 'compra' ? 1 : -1) * (x.fee || 0)), origen: x.src === 'importado' ? 'Importado sin fecha (estimado)' : x.src === 'chat' ? 'Importado del chat' : 'Registrado' }))).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (noPrice) monthQuality.push(`${noPrice} día(s) de inversiones sin ningún precio anterior (no hay de dónde estimarlo).`);
+    if (estPrice) monthQuality.push(`${estPrice} día(s) de inversiones con precio estimado (el último precio conocido). Para completarlos: una clave de Twelve Data en Ajustes, o cargá el cierre a mano en el historial del activo.`);
+    const trades = S.holdings.flatMap((h) => { const rmap = realizedMap(h); return (h.trades || []).filter((x) => x.date?.startsWith(m)).map((x) => ({ fecha: x.date, activo: h.symbol, operacion: tradeLabel(x),
+      realizadaUSD: rmap.get(x.id) ?? null, brutoUSD: x.cash > 0 ? R2(Number(x.gross) || Number(x.cash)) : null, retencionUSD: x.cash > 0 ? R2(Number(x.wh) || 0) : null,
+      cantidad: x.qty, precio: x.price || 0, comision: x.fee || 0, totalUSD: x.side === 'ajuste' ? 0 : isIncomeTrade(x) ? R2(incomeUSD(h, x)) : R2(x.qty * x.price + (x.side === 'compra' ? 1 : -1) * (x.fee || 0)), origen: x.src === 'importado' ? 'Importado sin fecha (estimado)' : x.src === 'chat' ? 'Importado del chat' : x.src === 'saldo' ? 'Ajuste a saldo real' : 'Registrado' })); }).sort((a, b) => a.fecha.localeCompare(b.fecha));
     // Préstamos: lo que prestaste/te prestaron y cuánto falta al final del mes
     const loans = (S.loans || []).filter((l) => l.date <= lastD).map((l) => {
       const paid = (l.payments || []).filter((p) => p.date <= lastD).reduce((s, p) => s + (Number(p.amount) || 0), 0);
@@ -5846,6 +5955,8 @@ async function buildReport(fromM, toM, onStep) {
         invRendimientos: R2(sum(invIncome)), prestado: R2(sum(loanTxs.filter((t) => t.loanKind === 'start' && t.type === 'gasto'))),
         cobrado: R2(sum(loanTxs.filter((t) => t.loanKind === 'pay' && t.type === 'ingreso'))), porCobrar: R2(owedToYou), porPagar: R2(youOwe),
         ajustes: R2(sum(adjusts.filter((t) => t.type === 'gasto')) - sum(adjusts.filter((t) => t.type === 'ingreso'))),
+        // Correcciones que no cuentan (diferencia de cambio, sin efecto): + entró, − salió
+        correcciones: R2(sum(fixes.filter((t) => t.type === 'ingreso')) - sum(fixes.filter((t) => t.type === 'gasto'))),
         movimientos: txs.length, diasConRegistro: new Set(txs.map((t) => t.date)).size, dias: nDays,
         mayorGasto: biggest ? `${biggest.note || biggest.category} (${fmtIn(R2(cv.get(biggest).loc), cur)}, ${biggest.date})` : '',
         categoriaTop: byCat(gastos)[0]?.categoria || '',
@@ -5948,7 +6059,7 @@ async function reportPDF(R) {
       ['Transferencias entre tus cuentas', `${r.transferencias} (${money(r.transferido)}) - no son gasto ni ingreso`],
       ['Inversiones: compras / ventas (USD)', `US$ ${n(r.invCompras)} / US$ ${n(r.invVentas)}`], ['Intereses y dividendos', money(r.invRendimientos)],
       ['Préstamos: prestado / cobrado en el mes', `${money(r.prestado)} / ${money(r.cobrado)}`], ['Por cobrar / por pagar al final del mes', `${money(r.porCobrar)} / ${money(r.porPagar)}`],
-      ['Ajustes de saldo (salió sin detalle)', money(r.ajustes)], ['Movimientos registrados', String(r.movimientos)], ['Días con registros', `${r.diasConRegistro} de ${r.dias}`],
+      ['Ajustes de saldo (salió sin detalle)', money(r.ajustes)], ['Correcciones que no cuentan (cambio / error)', money(r.correcciones)], ['Movimientos registrados', String(r.movimientos)], ['Días con registros', `${r.diasConRegistro} de ${r.dias}`],
       ['Mayor gasto', r.mayorGasto || '-'], ['Categoría con más gasto', r.categoriaTop || '-'], ['Patrimonio al inicio / al final', `${money(r.patrimonioInicio)} / ${money(r.patrimonioFin)}`],
     ], { columnStyles: { 0: { cellWidth: 200 } } });
     if (r.tcEstimados) note(`${r.tcEstimados} movimiento(s) en otra moneda con tipo de cambio estimado.`);
@@ -5962,6 +6073,8 @@ async function reportPDF(R) {
     note('Presupuesto del día: sólo de los días en que la app lo guardó.');
     title('Gastos e ingresos propios', 11);
     movTable(x.movimientos.filter((t) => t.grupo === 'Propio' || t.grupo === 'Ajuste de saldo'));
+    { const fx = x.movimientos.filter((t) => t.grupo === 'Diferencia de cambio' || t.grupo === 'Corrección de saldo');
+      if (fx.length) { title('Correcciones de saldo (no cuentan como gasto ni ingreso)', 11); movTable(fx); } }
     if (x.familia.length) { title('Pagado por tu familia', 11); movTable(x.familia); }
     if (x.transferencias.length) {
       title('Transferencias entre tus cuentas', 11);
@@ -5972,7 +6085,9 @@ async function reportPDF(R) {
       table(['Activo', 'Desde', 'Cant. inicio', 'Cant. fin', 'Precio ini.', 'Precio fin', 'Ganancia precio USD', 'Intereses/div. USD', 'Ganancia mes USD', 'Rend. mes', 'Rend. desde compra', 'Valor fin USD'],
         x.inversiones.map((h) => [h.activo, h.desde, n(h.cantidadInicio, 6), n(h.cantidadFin, 6), n(h.precioInicio), n(h.precioFin), n(h.gananciaPrecioUSD), n(h.ingresosInteresUSD), n(h.gananciaMesUSD), pct(h.rendimientoMes), pct(h.rendimientoCompra), n(h.valorFinUSD)]));
       for (const h of x.inversiones.filter((h) => h.nota)) note(`${h.activo}: ${h.nota}.`);
-      if (x.operaciones.length) { title('Operaciones (compras, ventas, intereses y dividendos)', 11); table(['Fecha', 'Activo', 'Operación', 'Cantidad', 'Precio USD', 'Comisión', 'Total USD', 'Origen'], x.operaciones.map((o) => [o.fecha, o.activo, o.operacion, n(o.cantidad, 6), n(o.precio), n(o.comision), n(o.totalUSD), o.origen])); }
+      if (x.operaciones.length) { title('Operaciones (compras, ventas, intereses y dividendos)', 11); table(['Fecha', 'Activo', 'Operación', 'Cantidad', 'Precio USD', 'Comisión', 'Total USD', 'Ganancia realizada', 'Origen'], x.operaciones.map((o) => [o.fecha, o.activo, o.operacion, n(o.cantidad, 6), n(o.precio), n(o.comision), n(o.totalUSD), o.realizadaUSD != null ? n(o.realizadaUSD) : '-', o.origen])); }
+      { const divs = x.operaciones.filter((o) => o.brutoUSD != null);
+        if (divs.length) { title('Dividendos en efectivo', 11); table(['Fecha', 'Activo', 'Bruto USD', 'Retención USD', 'Neto USD'], divs.map((o) => [o.fecha, o.activo, n(o.brutoUSD), n(o.retencionUSD), n(o.totalUSD)])); } }
       if (x.invMovs.length) { title('Movimientos de inversión (plata que entró o salió)', 11); movTable(x.invMovs); }
       title('Inversiones día por día', 11);
       table(['Fecha', 'Activo', 'Cantidad', 'Precio USD', 'Var. día', 'Valor USD', `Valor ${sym}`, 'Fuente'], x.invDiario.map((d) => [d.fecha, d.activo, n(d.cantidad, 6), n(d.precio), d.variacion == null ? '-' : `${n(d.variacion)}%`, n(d.valorUSD), n(d.valorLocal), d.fuente]));
@@ -6013,7 +6128,7 @@ async function reportXLSX(R) {
     [`Ingresos propios ${sym}`]: r.ingresos, [`Gastos propios ${sym}`]: r.gastos, [`Ahorro ${sym}`]: r.ahorro, 'Tasa de ahorro %': r.tasa,
     [`Pagado por la familia ${sym}`]: r.familia, [`Costo real ${sym}`]: r.costoReal, [`Fijos y programados ${sym}`]: r.fijos, [`Día a día ${sym}`]: r.variables, [`Promedio diario ${sym}`]: r.promedioDiario,
     Transferencias: r.transferencias, [`Transferido ${sym}`]: r.transferido, 'Inversión: compras USD': r.invCompras, 'Inversión: ventas USD': r.invVentas, [`Intereses y dividendos ${sym}`]: r.invRendimientos,
-    [`Prestado ${sym}`]: r.prestado, [`Cobrado ${sym}`]: r.cobrado, [`Por cobrar ${sym}`]: r.porCobrar, [`Por pagar ${sym}`]: r.porPagar, [`Ajustes de saldo ${sym}`]: r.ajustes,
+    [`Prestado ${sym}`]: r.prestado, [`Cobrado ${sym}`]: r.cobrado, [`Por cobrar ${sym}`]: r.porCobrar, [`Por pagar ${sym}`]: r.porPagar, [`Ajustes de saldo ${sym}`]: r.ajustes, [`Correcciones que no cuentan ${sym}`]: r.correcciones,
     Movimientos: r.movimientos, 'Días con registros': r.diasConRegistro, 'Días del mes': r.dias, 'Mayor gasto': r.mayorGasto, 'Categoría con más gasto': r.categoriaTop,
     [`Patrimonio inicio ${sym}`]: r.patrimonioInicio, [`Patrimonio fin ${sym}`]: r.patrimonioFin, 'Movimientos con TC estimado': r.tcEstimados }; }));
   add('Para revisar', [...R.revisar.map((t) => ({ Mes: 'Todo el período', Aviso: t })), ...R.meses.flatMap((x) => x.revisar.map((t) => ({ Mes: x.nombre, Aviso: t })))]);
@@ -6028,10 +6143,11 @@ async function reportXLSX(R) {
   add('Inversiones', R.meses.flatMap((x) => x.inversiones.map((h) => ({ Mes: x.nombre, Activo: h.activo, Nombre: h.nombre, Tipo: h.tipo, Plataforma: h.plataforma, 'Primer día con precio': h.desde,
     'Cantidad inicio': h.cantidadInicio, 'Cantidad fin': h.cantidadFin, 'Comprado en el mes USD': h.compradoUSD, 'Vendido en el mes USD': h.vendidoUSD, 'Precio inicio USD': h.precioInicio, 'Precio fin USD': h.precioFin,
     'Variación del precio %': h.variacionPrecio, 'Ganancia por precio USD': h.gananciaPrecioUSD, 'Ingresos por intereses/dividendos USD': h.ingresosInteresUSD,
-    'Recibido sin costo (unidades)': h.recibidoSinCosto, 'Dividendos en efectivo USD': h.dividendosEfectivoUSD, 'Ganancia del mes USD': h.gananciaMesUSD, 'Rendimiento del mes %': h.rendimientoMes, 'Precio promedio de compra USD': h.precioPromedio,
+    'Ganancia realizada (ventas del mes) USD': h.gananciaRealizadaUSD, 'Recibido sin costo (unidades)': h.recibidoSinCosto, 'Dividendos brutos USD': h.dividendosBrutoUSD, 'Retención USD': h.retencionUSD, 'Dividendos netos USD': h.dividendosEfectivoUSD, 'Ganancia del mes USD': h.gananciaMesUSD, 'Rendimiento del mes %': h.rendimientoMes, 'Precio promedio de compra USD': h.precioPromedio,
     'Rendimiento desde la compra %': h.rendimientoCompra, 'Valor fin USD': h.valorFinUSD, [`Valor fin ${sym}`]: h.valorFinLocal, Nota: h.nota }))));
   add('Inversiones diario', R.meses.flatMap((x) => x.invDiario.map((d) => ({ Fecha: d.fecha, Activo: d.activo, Cantidad: d.cantidad, 'Precio USD': d.precio, 'Variación día %': d.variacion, 'Valor USD': d.valorUSD, [`Valor ${sym}`]: d.valorLocal, Fuente: d.fuente }))));
-  add('Compras y ventas', R.meses.flatMap((x) => x.operaciones.map((o) => ({ Fecha: o.fecha, Activo: o.activo, Operación: o.operacion, Cantidad: o.cantidad, 'Precio USD': o.precio, 'Comisión USD': o.comision, 'Total USD': o.totalUSD, Origen: o.origen }))));
+  add('Compras y ventas', R.meses.flatMap((x) => x.operaciones.map((o) => ({ Fecha: o.fecha, Activo: o.activo, Operación: o.operacion, Cantidad: o.cantidad, 'Precio USD': o.precio, 'Comisión USD': o.comision, 'Total USD': o.totalUSD,
+    'Ganancia realizada USD': o.realizadaUSD, 'Dividendo bruto USD': o.brutoUSD, 'Retención USD': o.retencionUSD, Origen: o.origen }))));
   add('Mov. de inversión', R.meses.flatMap((x) => x.invMovs.map((t) => mov(x, t))));
   add('Préstamos', R.meses.flatMap((x) => x.prestamos.map((l) => ({ Mes: x.nombre, Persona: l.persona, Tipo: l.tipo, Fecha: l.fecha, Monto: l.monto, Moneda: l.moneda, 'Devuelto en el mes': l.devueltoEnElMes, 'Devuelto total': l.devueltoTotal, 'Falta (fin de mes)': l.falta, Vence: l.vence }))));
   add('Saldos diarios', R.meses.flatMap((x) => x.saldos.map((s) => ({ Fecha: s.fecha, Cuenta: s.cuenta, Moneda: s.moneda, Saldo: s.saldo, [`Saldo en ${sym}`]: s.saldoLocal, Estimado: s.estimado }))));
@@ -6127,7 +6243,7 @@ function txRowHTML(t) {
     : `${esc(shortCat(t.category || ''))} · ${t.familyPaid ? 'Lo pagó tu familia' : esc(acc?.name || 'cuenta eliminada')}`;
   return `<button class="tx-row" data-action="editTx" data-id="${t.id}">
     <span class="tx-ico ${t.type}">${ico}</span>
-    <span class="tx-main"><span class="tx-title">${esc(title)}${t.recurringId ? ` <span class="tag">${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? `factura de ${monthLabel(t.forMonth, 'long')}` : 'fijo'}</span>` : t.scheduledId ? ` <span class="tag">programado${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? ` de ${monthLabel(t.forMonth, 'long')}` : ''}</span>` : ''}${t.familyPaid ? ' <span class="tag fam">familia</span>' : ''}</span><span class="tx-meta">${meta}${t.time ? ` · ${esc(t.time)}` : ''}</span></span>
+    <span class="tx-main"><span class="tx-title">${esc(title)}${t.recurringId ? ` <span class="tag">${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? `factura de ${monthLabel(t.forMonth, 'long')}` : 'fijo'}</span>` : t.scheduledId ? ` <span class="tag">programado${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? ` de ${monthLabel(t.forMonth, 'long')}` : ''}</span>` : ''}${t.familyPaid ? ' <span class="tag fam">familia</span>' : ''}${t.balFix ? ' <span class="tag">no cuenta</span>' : ''}</span><span class="tx-meta">${meta}${t.time ? ` · ${esc(t.time)}` : ''}</span></span>
     <span class="tx-amt money ${t.type}">${sign}${fmtIn(t.amount, cur)}${t.type === 'transferencia' && t.toAmount && to ? `<small class="tx-to">→ ${fmtIn(t.toAmount, to.currency)}</small>` : ''}</span>
   </button>`;
 }
@@ -7070,13 +7186,23 @@ const pxOnDay = (h, d) => Number(S.priceLog?.[d]?.[h.symbol]) || (d === todayISO
 // Lo que valía lo recibido el día que llegó (USD)
 const incomeUSD = (h, t) => (t.cash > 0 ? Number(t.cash) : t.usd != null ? Number(t.usd) || 0 : (Number(t.qty) || 0) * pxOnDay(h, t.date));
 // Lo que entró por intereses y dividendos en un mes (para el informe)
+// (dividendos en efectivo: cash = neto que entró; gross = bruto; wh = retención. Los de antes no tienen bruto: bruto = neto)
 function invIncomeIn(h, month) {
-  let units = 0, unitsUSD = 0, cash = 0;
+  let units = 0, unitsUSD = 0, cash = 0, gross = 0, wh = 0;
   for (const t of h.trades || []) {
     if (!isIncomeTrade(t) || !t.date?.startsWith(month)) continue;
-    if (t.cash > 0) cash += Number(t.cash); else { units += Number(t.qty) || 0; unitsUSD += incomeUSD(h, t); }
+    if (t.cash > 0) { cash += Number(t.cash); gross += Number(t.gross) || Number(t.cash); wh += Number(t.wh) || 0; }
+    else { units += Number(t.qty) || 0; unitsUSD += incomeUSD(h, t); }
   }
-  return { units, unitsUSD, cash, total: unitsUSD + cash };
+  return { units, unitsUSD, cash, gross, wh, total: unitsUSD + cash };
+}
+// Retención por defecto: la del activo, o la de su plataforma (null si no hay)
+const whDefault = (h, platform = h.platform) => (Number(h.whPct) > 0 ? Number(h.whPct) : Number(S.whPlatforms?.map?.[(platform || '').trim().toLowerCase()]) || null);
+// Ganancia realizada de cada venta (id → USD), recalculada con todas las operaciones (sirve también para ventas viejas)
+function realizedMap(h) {
+  const copies = (h.trades || []).map((t) => ({ ...t }));
+  replayHolding(h, copies, Math.max(0, positionGap(h)), baseAvgOf(h));
+  return new Map(copies.filter((t) => t.side === 'venta' && t.realized != null).map((t) => [t.id, t.realized]));
 }
 // Detalle de un activo: ganancia por precio (sólo lo comprado) e ingresos por intereses/dividendos (lo recibido hoy + el efectivo)
 function holdingSplit(h) {
@@ -7091,10 +7217,14 @@ function addInvIncome(h, o, editing = null) {
   const cashDiv = kind === 'dividendo' && !!o.cash;
   const date = o.date || todayISO();
   if (date > todayISO()) return 'La fecha no puede ser futura.';
-  let qty = 0, usd = null;
+  let qty = 0, usd = null, gross = null, wh = 0;
   if (cashDiv) {
-    if (!(o.usd > 0)) return 'Escribí el monto del dividendo en USD.';
-    usd = round2(o.usd);
+    // Bruto, retención (% o monto) y neto: a la cuenta entra el neto
+    const g = o.gross > 0 ? o.gross : o.usd > 0 ? o.usd : 0;
+    if (!(g > 0)) return 'Escribí el monto bruto del dividendo en USD.';
+    wh = o.whAmt > 0 ? o.whAmt : o.whPct > 0 ? (g * o.whPct) / 100 : 0;
+    if (o.whPct > 100 || wh >= g) return 'La retención tiene que ser menor que el monto bruto.';
+    gross = round2(g); wh = round2(wh); usd = round2(g - wh);
   } else if (o.qty > 0) {
     qty = o.qty;
     const pr = o.price > 0 ? o.price : pxOnDay(h, date);
@@ -7108,7 +7238,8 @@ function addInvIncome(h, o, editing = null) {
   const acc = cashDiv && o.accountId ? S.accounts.find((a) => a.id === o.accountId) : null;
   if (acc && convert(1, 'USD', acc.currency) == null) return NO_RATE;
   const id = editing?.id || uid();
-  const t = { id, date, side: kind, qty, price: 0, fee: 0, ...(usd != null ? { usd } : {}), ...(cashDiv ? { cash: usd } : {}),
+  const t = { id, date, side: kind, qty, price: 0, fee: 0, ...(usd != null ? { usd } : {}),
+    ...(cashDiv ? { cash: usd, gross, ...(wh > 0 ? { wh, ...(o.whPct > 0 && !(o.whAmt > 0) ? { whPct: o.whPct } : {}) } : {}) } : {}),
     ...(o.platform ? { platform: String(o.platform).trim() } : {}), ...(o.note ? { note: String(o.note).trim() } : {}), ...(o.src ? { src: o.src } : {}), u: new Date().toISOString() };
   const err = changeTrades(h, (list) => (editing ? list.map((x) => (x.id === id ? t : x)) : [...list, t]));
   if (err) return err;
@@ -7149,8 +7280,15 @@ function invIncomeForm(h, editing = null) {
       { name: 'mode', label: '¿Qué vas a escribir?', type: 'select', value: 'qty', full: true, showIf: (v) => !isCash(v),
         options: [['qty', `Cantidad de unidades (ej. 0,0012 ${h.symbol})`], ['usd', 'Monto en USD']] },
       { name: 'qty', label: `Cantidad recibida (${h.symbol})`, type: 'number', value: e.qty > 0 ? e.qty : '', placeholder: 'ej. 0,0012', full: true, showIf: (v) => !isCash(v) && v.mode === 'qty' },
-      { name: 'usd', label: 'Monto (USD)', type: 'number', value: e.cash > 0 ? e.cash : '', placeholder: 'ej. 5', full: true, showIf: (v) => isCash(v) || v.mode === 'usd' },
-      { name: 'accountId', label: 'Cuenta donde entró (o el saldo del broker)', type: 'select', value: linkedAcc, options: accOpts, full: true, showIf: isCash },
+      { name: 'usd', label: 'Monto (USD)', type: 'number', value: '', placeholder: 'ej. 5', full: true, showIf: (v) => !isCash(v) && v.mode === 'usd' },
+      // Dividendo en efectivo: bruto, retención y neto (se calcula solo)
+      { name: 'gross', label: 'Monto bruto (USD)', type: 'number', value: e.cash > 0 ? e.gross || e.cash : '', placeholder: 'ej. 10', full: true, showIf: isCash },
+      { name: 'whMode', label: 'Retención', type: 'select', value: e.wh > 0 && !e.whPct ? 'amt' : 'pct', showIf: isCash, options: [['pct', 'En %'], ['amt', 'En USD']] },
+      { name: 'whValue', label: 'Retención (% o USD)', type: 'number', blankZero: true, placeholder: '0',
+        value: e.cash > 0 ? (e.whPct || e.wh || '') : (whDefault(h) ?? ''), showIf: isCash },
+      { name: 'whSaveAsset', label: `Usar este % por defecto para ${h.symbol}`, type: 'checkbox', value: false, full: true, showIf: (v) => isCash(v) && v.whMode === 'pct' && v.whValue > 0 },
+      { name: 'whSavePlat', label: 'Usar este % por defecto para toda la plataforma', type: 'checkbox', value: false, full: true, showIf: (v) => isCash(v) && v.whMode === 'pct' && v.whValue > 0 && !!(v.platform || '').trim() },
+      { name: 'accountId', label: 'Cuenta donde entró el neto (o el saldo del broker)', type: 'select', value: linkedAcc, options: accOpts, full: true, showIf: isCash },
       { name: 'platform', label: 'Plataforma', value: e.platform || h.platform || '', placeholder: 'ej. Exchange, broker', full: true },
       { name: 'note', label: 'Nota (opcional)', value: e.note || '', placeholder: 'ej. Earn flexible', full: true },
       { type: 'html', html: '<div id="incHint" class="fx-hint"></div>' },
@@ -7160,15 +7298,26 @@ function invIncomeForm(h, editing = null) {
     onInput: (form, v) => {
       const hint = $('#incHint'); if (!hint) return;
       const p = Number(h.price) || 0;
-      if (isCash(v)) { hint.innerHTML = v.usd > 0 ? `Dividendo en efectivo de <b>US$ ${fmtNum(v.usd, 2)}</b>. No cambia tu cantidad ni tu precio promedio.` : ''; return; }
+      if (isCash(v)) {
+        const g = v.gross || 0, w = v.whMode === 'amt' ? v.whValue || 0 : (g * (v.whValue || 0)) / 100;
+        hint.innerHTML = g > 0 ? `Bruto <b>US$ ${fmtNum(g, 2)}</b> − retención <b>US$ ${fmtNum(round2(w), 2)}</b> = neto <b>US$ ${fmtNum(round2(g - w), 2)}</b> (es lo que entra a la cuenta). No cambia tu cantidad ni tu precio promedio.` : '';
+        return;
+      }
       const q = v.mode === 'qty' ? v.qty : v.usd > 0 && p > 0 ? v.usd / p : null;
       hint.innerHTML = q > 0 ? `Suma <b>${fmtNum(Math.round(q * 1e8) / 1e8)} ${esc(h.symbol)}</b>${p ? ` (≈ US$ ${fmtNum(q * p, 2)})` : ''} con costo 0: no cambia tu precio promedio de compra ni lo invertido.` : '';
     },
     onSubmit: (v) => {
       const cash = isCash(v);
-      const r = addInvIncome(h, { kind: v.kind, cash, date: v.date, qty: !cash && v.mode === 'qty' ? v.qty : null, usd: cash || v.mode === 'usd' ? v.usd : null,
+      const r = addInvIncome(h, { kind: v.kind, cash, date: v.date, qty: !cash && v.mode === 'qty' ? v.qty : null, usd: !cash && v.mode === 'usd' ? v.usd : null,
+        gross: cash ? v.gross : null, whPct: cash && v.whMode === 'pct' ? v.whValue : null, whAmt: cash && v.whMode === 'amt' ? v.whValue : null,
         accountId: v.accountId, platform: v.platform, note: v.note, src: editing?.src }, editing);
       if (typeof r === 'string') return r;
+      // Retención por defecto (del activo o de la plataforma)
+      if (cash && v.whMode === 'pct' && v.whValue > 0) {
+        if (v.whSaveAsset) h.whPct = v.whValue;
+        const plat = (v.platform || '').trim().toLowerCase();
+        if (v.whSavePlat && plat) S.whPlatforms = { map: { ...(S.whPlatforms?.map || {}), [plat]: v.whValue }, u: new Date().toISOString() };
+      }
       snapshot(); save(); render();
       toast(`${tradeLabel(r.trade)} de ${h.symbol} ${editing ? 'corregido' : 'registrado'} ✓`);
     },
@@ -7238,29 +7387,31 @@ function viewHistorial() {
   </section>
   ${positionWarnHTML(h, true)}
   ${(() => {
-    const s = holdingSplit(h);
-    if (!(s.free > 1e-12 || s.cash > 0)) return '';
+    const s = holdingSplit(h), rm = realizedMap(h), sold = rm.size > 0, realized = [...rm.values()].reduce((a, b) => a + b, 0);
+    if (!(s.free > 1e-12 || s.cash > 0 || sold)) return '';
+    const box = (label, val, c = '', right = false) => `<div${right ? ' style="text-align:right"' : ''}><div class="muted small">${label}</div><b class="money ${c}">${val}</b></div>`;
     return `<section class="card"><div class="hist-split">
-      <div><div class="muted small">Ganancia por precio</div><b class="money ${s.priceGain != null ? cls(s.priceGain) : ''}">${s.priceGain != null ? `US$ ${fmtNum(s.priceGain, 2)}` : '—'}</b></div>
-      <div style="text-align:right"><div class="muted small">Ingresos por intereses/dividendos</div><b class="money up">US$ ${fmtNum(s.income, 2)}</b></div></div>
-      <div class="small muted" style="margin-top:6px">${s.free > 1e-12 ? `${fmtNum(s.free)} ${esc(h.symbol)} recibidos sin costo${p ? ` (hoy valen US$ ${fmtNum(s.freeValue, 2)})` : ''}` : ''}${s.free > 1e-12 && s.cash > 0 ? ' · ' : ''}${s.cash > 0 ? `US$ ${fmtNum(s.cash, 2)} en dividendos en efectivo` : ''}.
-        El precio promedio (US$ ${fmtNum(avg, 2)}) es sólo de lo que compraste.</div></section>`;
+      ${box('Ganancia por precio (no realizada)', s.priceGain != null ? `US$ ${fmtNum(s.priceGain, 2)}` : '—', s.priceGain != null ? cls(s.priceGain) : '')}
+      ${s.free > 1e-12 || s.cash > 0 ? box('Intereses / dividendos', `US$ ${fmtNum(s.income, 2)}`, 'up', !sold) : ''}
+      ${sold ? box('Ganancia realizada (ventas)', `US$ ${fmtNum(realized, 2)}`, cls(realized), true) : ''}</div>
+      <div class="small muted" style="margin-top:6px">${s.free > 1e-12 ? `${fmtNum(s.free)} ${esc(h.symbol)} recibidos sin costo${p ? ` (hoy valen US$ ${fmtNum(s.freeValue, 2)})` : ''}. ` : ''}${s.cash > 0 ? `US$ ${fmtNum(s.cash, 2)} netos en dividendos en efectivo. ` : ''}${sold ? 'La realizada es lo que ganaste (o perdiste) en lo que ya vendiste. ' : ''}El precio promedio (US$ ${fmtNum(avg, 2)}) es sólo de lo que compraste.</div></section>`;
   })()}
   <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Operaciones</h2>
-    <div class="toolbar"><button class="btn sm" data-action="realQty" data-id="${h.id}">Ajustar a saldo real</button><button class="btn sm" data-action="invIncome" data-id="${h.id}">+ Interés/Dividendo</button><button class="btn sm primary" data-action="trade" data-id="${h.id}">+ Compra/Venta</button></div></div>
-    <div class="list">${list.map((t) => {
+    <div class="toolbar"><button class="btn sm" data-action="priceDay" data-id="${h.id}">Precio de un día</button><button class="btn sm" data-action="realQty" data-id="${h.id}">Ajustar a saldo real</button><button class="btn sm" data-action="invIncome" data-id="${h.id}">+ Interés/Dividendo</button><button class="btn sm primary" data-action="trade" data-id="${h.id}">+ Compra/Venta</button></div></div>
+    <div class="list">${(() => { const rmap = realizedMap(h); return list.map((t) => {
       const total = t.side === 'ajuste' ? null : isIncomeTrade(t) ? incomeUSD(h, t) : t.qty * t.price + (t.side === 'compra' ? 1 : -1) * (t.fee || 0);
+      const real = rmap.get(t.id);
       const acc = S.accounts.find((a) => a.id === linked(t)?.accountId);
       return `<div class="list-row act op-row">
         <span class="acc-ico sm ${t.side === 'venta' || isIncomeTrade(t) ? 'in' : ''}">${icon(t.side === 'ajuste' ? 'edit' : isIncomeTrade(t) ? 'percent' : 'trending', 16)}</span>
         <div class="grow"><div class="name">${tradeLabel(t)}${t.src === 'importado' ? ' <span class="tag">importado (sin fecha)</span>' : t.src === 'chat' ? ' <span class="tag">del chat</span>' : ''}</div>
           <div class="meta money">${fmtDate(t.date)} · ${t.side === 'ajuste' ? `${t.qty > 0 ? '+' : ''}${fmtNum(t.qty)} ${esc(h.symbol)}`
-            : isIncomeTrade(t) ? `${t.cash > 0 ? 'en efectivo' : `+${fmtNum(t.qty)} ${esc(h.symbol)} sin costo`}${t.platform && t.platform !== h.platform ? ` · ${esc(t.platform)}` : ''}${t.note ? ` · ${esc(t.note)}` : ''}`
-            : `${fmtNum(t.qty)} × US$ ${fmtNum(t.price, 2)}`}${t.fee ? ` + comisión US$ ${fmtNum(t.fee, 2)}` : ''}${acc ? ` · ${esc(acc.name)}` : ''}${t.local?.amount > 0 ? ` · ${t.side === 'venta' ? 'recibiste' : 'pagaste'} ${fmtIn(t.local.amount, t.local.cur)} (${tradeRateText(h, t)})` : ''}</div></div>
+            : isIncomeTrade(t) ? `${t.cash > 0 ? `en efectivo${t.wh > 0 ? ` · bruto US$ ${fmtNum(t.gross, 2)} − retención US$ ${fmtNum(t.wh, 2)}` : ''}` : `+${fmtNum(t.qty)} ${esc(h.symbol)} sin costo`}${t.platform && t.platform !== h.platform ? ` · ${esc(t.platform)}` : ''}${t.note ? ` · ${esc(t.note)}` : ''}`
+            : `${fmtNum(t.qty)} × US$ ${fmtNum(t.price, 2)}`}${t.fee ? ` + comisión US$ ${fmtNum(t.fee, 2)}` : ''}${acc ? ` · ${esc(acc.name)}` : ''}${t.local?.amount > 0 ? ` · ${t.side === 'venta' ? 'recibiste' : 'pagaste'} ${fmtIn(t.local.amount, t.local.cur)} (${tradeRateText(h, t)})` : ''}${real != null ? ` · <span class="${cls(real)}">ganancia realizada US$ ${fmtNum(real, 2)}</span>` : ''}</div></div>
         <div class="val">${total != null ? `<div class="money"><b>US$ ${fmtNum(round2(total), 2)}</b></div>` : ''}</div>
         <button class="btn sm ghost icon-only" data-action="tradeEdit" data-id="${h.id}|${t.id}" title="Editar" aria-label="Editar">${icon('edit', 16)}</button>
         <button class="btn sm ghost icon-only danger" data-action="tradeDel" data-id="${h.id}|${t.id}" title="Borrar" aria-label="Borrar">${icon('x', 16)}</button></div>`;
-    }).join('')}
+    }).join(''); })()}
     ${base > 1e-9 ? `<div class="list-row act op-row">
         <span class="acc-ico sm">${icon('wallet', 16)}</span>
         <div class="grow"><div class="name">Saldo inicial</div><div class="meta money">${h.initial?.date ? fmtDate(h.initial.date) : '<span class="warn-text">sin fecha</span>'} · ${fmtNum(base)} ${esc(h.symbol)}${h.initial?.price ? ` × US$ ${fmtNum(h.initial.price, 2)}` : ''}</div></div>
@@ -7389,7 +7540,14 @@ function replayHolding(h, trades, base, baseAvg) {
     // Una compra (o un ajuste que suma con su costo) cambia el precio promedio; una venta o un ajuste que resta, no
     if (t.side === 'compra' || (t.side === 'ajuste' && t.qty > 0 && t.price > 0)) { const b = q - free, nb = b + t.qty; avg = nb > 0 ? (b * avg + t.qty * t.price + (t.fee || 0)) / nb : avg; q += t.qty; }
     else if (isIncomeTrade(t)) { const d = Number(t.qty) || 0; q += d; free += d; }
-    else { const d = tradeDelta(t); if (d < 0 && q > 0) free = Math.max(0, free * (1 + d / q)); q += d; }
+    else {
+      const d = tradeDelta(t);
+      // Ganancia realizada de una venta = lo cobrado (cantidad × precio − comisión) − lo que costó lo vendido (cantidad × precio promedio).
+      // (si parte de lo que tenías se recibió sin costo, lo vendido lleva esa misma proporción con costo 0)
+      if (t.side === 'venta') { if (avg > 0 && q > 0) t.realized = Math.round((t.qty * t.price - (t.fee || 0) - t.qty * avg * ((q - free) / q)) * 100) / 100; else delete t.realized; }
+      if (d < 0 && q > 0) free = Math.max(0, free * (1 + d / q));
+      q += d;
+    }
     if (q < -1e-9) return { error: `Con este cambio te quedarías con ${fmtNum(Math.round(q * 1e8) / 1e8)} ${h.symbol} el ${fmtDate(t.date)}: revisá las ventas de después.` };
   }
   return { q: Math.max(0, Math.round(q * 1e10) / 1e10), avg, free: Math.max(0, Math.round(Math.min(free, Math.max(q, 0)) * 1e10) / 1e10) };
@@ -7476,38 +7634,99 @@ function parseImport(text) {
 }
 
 const findHolding = (symbol, platform) => S.holdings.find((x) => x.symbol === symbol && (!platform || !x.platform || x.platform === platform));
-const sameTrade = (a, b) => a.date === b.date && (a.side || 'compra') === (b.side || 'compra') && Math.abs(a.qty - b.qty) < 1e-9 && Math.abs(a.price - b.price) <= Math.max(0.01, b.price * 0.001)
-  && Math.abs((Number(a.cash) || 0) - (Number(b.cash) || 0)) < 0.005;
 
-// Resultado de importar un activo (posición y precio promedio) sin guardar nada: para la vista previa y para guardar
+/* ---------------- Importación sin duplicados ----------------
+   Cada línea se compara con lo ya guardado (y con las anteriores del mismo texto) por:
+   tipo + símbolo + fecha + cantidad (tolerancia 0,5%) + total (tolerancia US$ 0,05).
+   - Nueva: no se parece a nada → marcada para cargar.
+   - Ya existe: igual a una ya guardada (o repetida en el texto) → se omite (desmarcada).
+   - Parecida: misma operación y símbolo, con la misma fecha y cantidad/total cercanos, o con fecha a ±3 días → desmarcada, para revisar.
+   "Reemplazar todo lo importado" borra antes las operaciones que vinieron de una importación (no las cargadas a mano). */
+const IMPORTED_SRC = new Set(['chat', 'importado']);
+const OP_SIDE = { buy: 'compra', sell: 'venta', interest: 'interes', dividend: 'dividendo' };
+const tradeTotal = (t, h) => (t.side === 'compra' ? t.qty * t.price + (t.fee || 0) : t.side === 'venta' ? t.qty * t.price - (t.fee || 0)
+  : isIncomeTrade(t) ? incomeUSD(h, t) : (Number(t.qty) || 0) * (Number(t.price) || 0));
+const lotTotal = (l) => (l.op === 'buy' ? l.qty * l.price + l.fee : l.op === 'sell' ? l.qty * l.price - l.fee : l.cash || l.usd || 0);
+const relDiff = (a, b) => Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12);
+const dayDiff = (a, b) => (a && b ? Math.abs(Date.parse(a) - Date.parse(b)) / 864e5 : Infinity);
+function classifyImport(lots, { replaceAll = false } = {}) {
+  const out = new Map(), seen = [];
+  for (const l of lots) {
+    const side = OP_SIDE[l.op] || 'compra', tot = lotTotal(l);
+    const pool = [];
+    for (const h of S.holdings) {
+      if (h.symbol !== l.symbol) continue;
+      for (const t of h.trades || []) {
+        if (replaceAll && IMPORTED_SRC.has(t.src)) continue;
+        // (una compra importada sin fecha quedó como "saldo inicial": se compara como compra sin fecha)
+        const undatedBuy = t.side === 'ajuste' && t.src === 'importado';
+        if ((undatedBuy ? 'compra' : t.side) !== side) continue;
+        pool.push({ date: undatedBuy ? '' : t.date, qty: Number(t.qty) || 0, tot: undatedBuy ? (Number(t.qty) || 0) * (Number(t.price) || 0) : tradeTotal(t, h), where: `una guardada${undatedBuy ? ' (sin fecha)' : ` el ${fmtDate(t.date)}`}` });
+      }
+    }
+    for (const x of seen) if (x.side === side && x.symbol === l.symbol) pool.push({ ...x, where: 'una línea anterior del mismo texto' });
+    const d = l.date || '';
+    const same = (c) => c.date === d && relDiff(c.qty, l.qty) <= 0.005 && Math.abs(c.tot - tot) <= 0.05;
+    const near = (c) => (c.date === d && (relDiff(c.qty, l.qty) <= 0.05 || Math.abs(c.tot - tot) <= Math.max(0.05, Math.abs(tot) * 0.02)))
+      || (dayDiff(c.date, d) <= 3 && relDiff(c.qty, l.qty) <= 0.005 && Math.abs(c.tot - tot) <= 0.05);
+    const ex = pool.find(same), sim = !ex && pool.find(near);
+    out.set(l.i, ex ? { st: 'exists', why: `igual a ${ex.where}` } : sim ? { st: 'similar', why: `se parece a ${sim.where}` } : { st: 'new', why: '' });
+    seen.push({ side, symbol: l.symbol, date: d, qty: l.qty, tot });
+  }
+  return out;
+}
+const IMPORT_ST = { new: ['Nueva', 'good'], exists: ['Ya existe (se omite)', ''], similar: ['Parecida (revisar)', 'warn'] };
+
+// La operación que se guarda para una línea
+function lotTrade(l, vals) {
+  const today = todayISO();
+  const income = l.op === 'interest' || l.op === 'dividend';
+  const qty = !income && vals[`usd_${l.i}`] ? Math.round((l.qty / l.price) * 1e8) / 1e8 : l.qty; // era un monto en USD, no unidades
+  const noDate = !l.date && vals[`nodate_${l.i}`];
+  const date = l.date || (noDate ? today : vals[`date_${l.i}`] || today);
+  const u = new Date().toISOString();
+  if (income) return { id: uid(), date, side: l.op === 'dividend' ? 'dividendo' : 'interes', qty: l.cash ? 0 : qty, price: 0, fee: 0, ...(l.usd != null ? { usd: round2(l.usd) } : {}),
+    ...(l.cash ? { cash: round2(l.cash), gross: round2(l.cash) } : {}), ...(l.note ? { note: l.note } : {}), ...(l.platform ? { platform: l.platform } : {}), src: 'chat', u };
+  if (l.op === 'sell') return { id: uid(), date, side: 'venta', qty, price: l.price, fee: l.fee, src: 'chat', u };
+  return noDate
+    ? { id: uid(), date: today, side: 'ajuste', qty, price: l.price, fee: 0, note: 'Saldo inicial importado (sin fecha de compra)', src: 'importado', u }
+    : { id: uid(), date, side: 'compra', qty, price: l.price, fee: l.fee, src: 'chat', u };
+}
+
+// Resultado de importar (cantidad y precio promedio por activo) sin guardar nada: para la vista previa y para guardar.
+// Devuelve por activo las operaciones finales; error si alguna cantidad quedaría negativa
+function planImportAll(groups, vals) {
+  const replaceAll = !!vals.replaceAll;
+  const byHolding = new Map(); // holding existente → { h, add: [], removed: [] }
+  const fresh = [];            // activos nuevos: { g, trades }
+  for (const g of groups) {
+    const trades = g.lots.filter((l) => vals[`inc_${l.i}`]).map((l) => lotTrade(l, vals));
+    if (!g.h) { if (trades.length) fresh.push({ g, trades }); continue; }
+    const x = byHolding.get(g.h) || { h: g.h, add: [], removed: [] };
+    x.add.push(...trades);
+    byHolding.set(g.h, x);
+  }
+  if (replaceAll) for (const h of S.holdings) if ((h.trades || []).some((t) => IMPORTED_SRC.has(t.src)) && !byHolding.has(h)) byHolding.set(h, { h, add: [], removed: [] });
+  const results = [];
+  for (const x of byHolding.values()) {
+    const h = x.h;
+    x.removed = replaceAll ? (h.trades || []).filter((t) => IMPORTED_SRC.has(t.src)).map((t) => t.id) : [];
+    const keep = (h.trades || []).filter((t) => !x.removed.includes(t.id)).map((t) => ({ ...t }));
+    const gap = positionGap(h), r = replayHolding(h, [...keep, ...x.add.map((t) => ({ ...t }))], Math.max(0, gap), baseAvgOf(h));
+    results.push({ ...x, q: r.error ? null : Math.max(0, r.q + Math.min(0, gap)), avg: r.avg, error: r.error });
+  }
+  for (const f of fresh) {
+    const r = replayHolding({ symbol: f.g.symbol }, f.trades.map((t) => ({ ...t })), 0, 0);
+    results.push({ g: f.g, add: f.trades, removed: [], q: r.error ? null : r.q, avg: r.avg, error: r.error });
+  }
+  return results;
+}
+// Para las pruebas y la vista previa de un solo activo
 function planImport(group, vals) {
-  const today = todayISO(), h = group.h;
-  const mode = h ? vals[`mode_${group.k}`] || 'add' : 'replace';
-  const trades = [], dups = [];
-  for (const l of group.lots) {
-    const qty = l.op !== 'interest' && l.op !== 'dividend' && vals[`usd_${l.i}`] ? Math.round((l.qty / l.price) * 1e8) / 1e8 : l.qty; // era un monto en USD, no unidades
-    const noDate = !l.date && vals[`nodate_${l.i}`];
-    const date = l.date || (noDate ? today : vals[`date_${l.i}`] || today);
-    const t = l.op === 'interest' || l.op === 'dividend'
-      ? { id: uid(), date, side: l.op === 'dividend' ? 'dividendo' : 'interes', qty: l.cash ? 0 : qty, price: 0, fee: 0, ...(l.usd != null ? { usd: round2(l.usd) } : {}),
-        ...(l.cash ? { cash: round2(l.cash) } : {}), ...(l.note ? { note: l.note } : {}), ...(l.platform ? { platform: l.platform } : {}), src: 'chat', u: new Date().toISOString() }
-      : l.op === 'sell' ? { id: uid(), date, side: 'venta', qty, price: l.price, fee: l.fee, src: 'chat', u: new Date().toISOString() }
-      : noDate
-      ? { id: uid(), date: today, side: 'ajuste', qty, price: l.price, fee: 0, note: 'Saldo inicial importado (sin fecha de compra)', src: 'importado', u: new Date().toISOString() }
-      : { id: uid(), date, side: 'compra', qty, price: l.price, fee: l.fee, src: 'chat', u: new Date().toISOString() };
-    const dup = [...(mode === 'add' ? h?.trades || [] : []), ...trades].some((x) => sameTrade(x, t));
-    (dup ? dups : trades).push({ ...t, lot: l });
-  }
-  const clean = (list) => list.map(({ lot, ...t }) => ({ ...t }));
-  let q, avg;
-  if (h && mode === 'add') {
-    const gap = positionGap(h), r = replayHolding(h, clean([...(h.trades || []), ...trades]), Math.max(0, gap), baseAvgOf(h));
-    q = r.error ? null : Math.max(0, r.q + Math.min(0, gap)); avg = r.avg;
-  } else {
-    const r = replayHolding({ symbol: group.symbol }, clean(trades), 0, 0);
-    q = r.error ? null : r.q; avg = r.avg;
-  }
-  return { mode, trades, dups, q, avg };
+  const v = { ...vals };
+  for (const l of group.lots) if (v[`inc_${l.i}`] == null) v[`inc_${l.i}`] = true;
+  const r = planImportAll([group], v).find((x) => x.g === group || x.h === group.h) || { add: [], q: 0, avg: 0 };
+  return { trades: r.add, q: r.q, avg: r.avg, error: r.error };
 }
 
 function importHoldings(text) {
@@ -7524,76 +7743,110 @@ function importHoldings(text) {
   // ¿Monto en USD en vez de unidades? Si un lote vale muchísimo más que el resto de tu cartera
   const portfolio = S.holdings.reduce((s, h) => s + holdingValue(h), 0) + P.lots.reduce((s, l) => s + l.qty * l.price, 0);
   for (const l of P.lots) { const v = l.qty * l.price, rest = portfolio - v; l.big = v > 1000 && v > Math.max(rest, 100) * 10; }
-  const fields = [{ type: 'html', html: '<p class="small" style="margin:0;color:var(--text-2)">Revisá lo que encontré. Cada línea es una compra con su fecha; nada se guarda hasta que toques <b>Importar</b>.</p>' }];
+  const cls0 = classifyImport(P.lots);
+  const importedN = S.holdings.reduce((s, h) => s + (h.trades || []).filter((t) => IMPORTED_SRC.has(t.src)).length, 0);
+  const fields = [
+    { type: 'html', html: '<p class="small" style="margin:0;color:var(--text-2)">Revisé cada línea contra lo que ya tenés. Las <b>nuevas</b> vienen marcadas; las que <b>ya existen</b> se omiten y las <b>parecidas</b> quedan para que decidas. Nada se guarda hasta que toques <b>Importar</b>.</p>' },
+    { type: 'html', html: '<div id="impSum" class="imp-sum"></div>' },
+    ...(importedN ? [{ name: 'replaceAll', type: 'checkbox', full: true, value: false, label: `Reemplazar todo lo importado (${importedN} operación${importedN === 1 ? '' : 'es'} de importaciones anteriores)`,
+      hint: 'Borra las operaciones que vinieron de una importación, en todos tus activos, y carga este texto entero. Las que cargaste a mano no se tocan. Te pido confirmación antes.' }] : []),
+  ];
+  // Las nuevas primero, después las parecidas y al final las que ya existen
+  const order = { new: 0, similar: 1, exists: 2 };
   for (const g of groups) {
-    fields.push({ type: 'html', html: `<div class="imp-head"><b>${esc(g.symbol)}</b>${g.platform ? ` <span class="muted small">· ${esc(g.platform)}</span>` : ''} ${g.h ? '<span class="tag">ya lo tenés</span>' : '<span class="tag good">nuevo</span>'}</div>` });
-    if (g.h) fields.push({ name: `mode_${g.k}`, label: `Ya tenés ${fmtNum(Number(g.h.quantity) || 0)} ${g.symbol}: ¿qué hago?`, type: 'select', value: 'add', full: true,
-      options: [['add', 'Agregar: sumar estas compras a las que ya tengo'], ['replace', 'Reemplazar: borrar mis compras de este activo y usar éstas']] });
-    for (const l of g.lots) {
+    fields.push({ type: 'html', html: `<div class="imp-head"><b>${esc(g.symbol)}</b>${g.platform ? ` <span class="muted small">· ${esc(g.platform)}</span>` : ''} ${g.h ? `<span class="tag">ya tenés ${fmtNum(Number(g.h.quantity) || 0)}</span>` : '<span class="tag good">nuevo</span>'}</div>` });
+    for (const l of [...g.lots].sort((a, b) => order[cls0.get(a.i).st] - order[cls0.get(b.i).st])) {
       const income = l.op === 'interest' || l.op === 'dividend';
       fields.push({ type: 'html', html: `<div class="imp-lot"><span>${l.date ? fmtDate(l.date) : '<span class="warn-text">sin fecha</span>'}${l.op !== 'buy' ? ` · ${IMPORT_OP_LABEL[l.op]}` : ''}</span>`
-        + (income ? `<span class="money">${l.cash ? 'en efectivo' : `+${fmtNum(l.qty)} sin costo`}</span><b class="money">${l.usd != null ? `US$ ${fmtNum(round2(l.usd), 2)}` : '—'}</b></div>`
-          : `<span class="money">${fmtNum(l.qty)} × US$ ${fmtNum(l.price, 2)}${l.fee ? ` + US$ ${fmtNum(l.fee, 2)}` : ''}</span><b class="money">US$ ${fmtNum(round2(l.qty * l.price + (l.op === 'sell' ? -1 : 1) * l.fee), 2)}</b></div>`) });
-      if (l.big) fields.push({ name: `usd_${l.i}`, type: 'checkbox', full: true, label: `¿Quisiste decir US$ ${fmtNum(l.qty, 2)} en lugar de ${fmtNum(l.qty)} unidades?`, hint: `${fmtNum(l.qty)} × US$ ${fmtNum(l.price, 2)} da US$ ${fmtNum(round2(l.qty * l.price), 2)}, muchísimo más que el resto de tu cartera. Marcalo si era un monto en dólares.` });
+        + (income ? `<span class="money">${l.cash ? 'en efectivo' : `+${fmtNum(l.qty)} sin costo`}</span><b class="money">${l.usd != null ? `US$ ${fmtNum(round2(l.usd), 2)}` : '—'}</b>`
+          : `<span class="money">${fmtNum(l.qty)} × US$ ${fmtNum(l.price, 2)}${l.fee ? ` + US$ ${fmtNum(l.fee, 2)}` : ''}</span><b class="money">US$ ${fmtNum(round2(lotTotal(l)), 2)}</b>`)
+        + `</div><div class="imp-st small" id="impSt_${l.i}"></div>` });
+      fields.push({ name: `inc_${l.i}`, type: 'checkbox', full: true, value: cls0.get(l.i).st === 'new', label: 'Cargar esta línea' });
+      if (l.big) fields.push({ name: `usd_${l.i}`, type: 'checkbox', full: true, label: `¿Quisiste decir US$ ${fmtNum(l.qty, 2)} en lugar de ${fmtNum(l.qty)} unidades?`, hint: `${fmtNum(l.qty)} × US$ ${fmtNum(l.price, 2)} da US$ ${fmtNum(round2(l.qty * l.price), 2)}, mucho más que el resto de tu cartera. Si lo marcás, se carga como ${fmtNum(Math.round((l.qty / l.price) * 1e8) / 1e8)} ${l.symbol}.`, showIf: (v) => !!v[`inc_${l.i}`] });
       if (!l.date) {
-        fields.push({ name: `date_${l.i}`, label: `¿Cuándo compraste estos ${fmtNum(l.qty)} ${l.symbol}?`, type: 'date', full: true, showIf: (v) => !v[`nodate_${l.i}`] });
-        fields.push({ name: `nodate_${l.i}`, type: 'checkbox', full: true, label: 'No la sé → usar como saldo inicial desde hoy' });
+        fields.push({ name: `date_${l.i}`, label: `¿Cuándo compraste estos ${fmtNum(l.qty)} ${l.symbol}?`, type: 'date', full: true, showIf: (v) => !!v[`inc_${l.i}`] && !v[`nodate_${l.i}`] });
+        fields.push({ name: `nodate_${l.i}`, type: 'checkbox', full: true, label: 'No la sé → usar como saldo inicial desde hoy', showIf: (v) => !!v[`inc_${l.i}`] });
       }
     }
     fields.push({ type: 'html', html: `<div class="imp-result" id="impRes_${g.k}"></div>` });
   }
   if (P.bad.length) fields.push({ type: 'html', html: `<div class="banner"><b>No se van a cargar:</b><br>${P.bad.map((b) => `${esc(b.symbol || '(sin símbolo)')}: ${esc(b.why)}`).join('<br>')}</div>` });
-  const paint = (v) => {
-    for (const g of groups) {
-      const p = planImport(g, v), el = $(`#impRes_${g.k}`);
-      if (!el) continue;
-      el.innerHTML = `${p.dups.length ? `<div class="small warn-text">${p.dups.length} compra(s) repetida(s): no se cargan dos veces.</div>` : ''}
-        Resultado: <b class="money">${p.q == null ? '—' : `${fmtNum(p.q)} ${esc(g.symbol)}`}</b> · precio promedio <b class="money">${p.avg ? `US$ ${fmtNum(p.avg, 2)}` : '—'}</b>
-        ${g.h && p.mode === 'replace' ? '<div class="small muted">Las compras que movieron plata de una cuenta quedan en Movimientos.</div>' : ''}`;
+  const paint = (v, form, changed) => {
+    const cls = classifyImport(P.lots, { replaceAll: !!v.replaceAll });
+    // Al prender o apagar "Reemplazar todo lo importado", las casillas vuelven a lo sugerido
+    if (changed === 'replaceAll' && form) for (const l of P.lots) { const el = form.elements[`inc_${l.i}`]; if (el) { el.checked = cls.get(l.i).st === 'new'; v[`inc_${l.i}`] = el.checked; } }
+    const n = { new: 0, exists: 0, similar: 0 };
+    for (const l of P.lots) {
+      const c = cls.get(l.i), el = $(`#impSt_${l.i}`);
+      n[c.st]++;
+      if (el) el.innerHTML = `<span class="tag ${IMPORT_ST[c.st][1]}">${IMPORT_ST[c.st][0]}</span>${c.why ? ` <span class="muted">${esc(c.why)}</span>` : ''}`;
     }
+    const sum = $('#impSum');
+    if (sum) sum.innerHTML = `<span class="tag good">Nuevas: ${n.new}</span> <span class="tag">Ya existen (se omiten): ${n.exists}</span> <span class="tag warn">Parecidas (revisar): ${n.similar}</span>`;
+    const res = planImportAll(groups, v);
+    for (const g of groups) {
+      const el = $(`#impRes_${g.k}`);
+      if (!el) continue;
+      const r = res.find((x) => (g.h ? x.h === g.h : x.g === g));
+      const sel = g.lots.filter((l) => v[`inc_${l.i}`]).length;
+      el.innerHTML = !r ? `<span class="muted">No se carga nada de ${esc(g.symbol)}.</span>`
+        : r.error ? `<span class="warn-text">${esc(r.error)}</span>`
+        : `Se cargan ${sel} · resultado: <b class="money">${fmtNum(r.q)} ${esc(g.symbol)}</b> · precio promedio <b class="money">${r.avg ? `US$ ${fmtNum(r.avg, 2)}` : '—'}</b>`;
+    }
+  };
+  // Guarda (después de la confirmación, si se reemplaza)
+  const apply = (v, res) => {
+    let added = 0, removedN = 0;
+    for (const r of res) {
+      if (r.h) {
+        // (la plata que movieron las operaciones que se borran queda en Movimientos, sin vínculo)
+        for (const t of S.transactions) if (t.holdingId === r.h.id && r.removed.includes(t.tradeId)) { delete t.tradeId; delete t.holdingId; }
+        changeTrades(r.h, (list) => [...list.filter((t) => !r.removed.includes(t.id)), ...r.add], r.removed);
+        removedN += r.removed.length;
+        const g = groups.find((x) => x.h === r.h);
+        if (g?.platform && !r.h.platform) r.h.platform = g.platform;
+      } else {
+        const g = r.g, cg = CG_IDS[g.symbol] || '';
+        const h = { id: uid(), symbol: g.symbol, name: g.name, assetType: cg ? (cg.includes('gold') ? 'oro' : 'cripto') : (g.type || 'accion'), platform: g.platform,
+          quantity: 0, avgCost: 0, price: 0, change24h: null, priceUpdated: null, priceSource: '', coingeckoId: cg, trades: [] };
+        S.holdings.push(h);
+        changeTrades(h, () => r.add, [], { resetGap: true });
+      }
+      added += r.add.length;
+    }
+    const cls = classifyImport(P.lots, { replaceAll: !!v.replaceAll });
+    const skipped = P.lots.filter((l) => !v[`inc_${l.i}`]);
+    const ex = skipped.filter((l) => cls.get(l.i).st === 'exists').length, sim = skipped.length - ex;
+    snapshot(); save();
+    toast(`Importado: ${added} operación(es)${removedN ? ` · ${removedN} importada(s) antes, reemplazada(s)` : ''}${ex ? ` · ${ex} repetida(s) omitida(s)` : ''}${sim ? ` · ${sim} sin cargar` : ''}.`, 5000);
+    syncPriceHistory();
+    setTimeout(() => { go('inversiones'); refreshAll({ silent: true }); }, 50);
   };
   openForm({
     title: 'Vista previa de la importación',
     fields,
     submitLabel: 'Importar',
-    onInput: (form, v) => paint(v),
+    onInput: (form, v, changed) => paint(v, form, changed),
     onSubmit: (v) => {
       for (const g of groups) for (const l of g.lots) {
-        if (l.date || v[`nodate_${l.i}`]) continue;
+        if (!v[`inc_${l.i}`] || l.date || v[`nodate_${l.i}`]) continue;
         const d = v[`date_${l.i}`];
         if (!d) return `Falta la fecha de compra de ${fmtNum(l.qty)} ${l.symbol} (o marcá "No la sé").`;
         if (d > todayISO()) return `La fecha de ${l.symbol} no puede ser futura.`;
       }
-      const plans = groups.map((g) => [g, planImport(g, v)]);
-      const neg = plans.find(([, p]) => p.q == null);
-      if (neg) return `${neg[0].symbol}: con estas compras la cantidad quedaría negativa en algún momento. Elegí "Reemplazar" o revisá tus ventas.`;
-      let added = 0, dupN = 0;
-      for (const [g, p] of plans) {
-        const trades = p.trades.map(({ lot, ...t }) => t);
-        dupN += p.dups.length;
-        let h = g.h;
-        if (!h) {
-          const cg = CG_IDS[g.symbol] || '';
-          h = { id: uid(), symbol: g.symbol, name: g.name, assetType: cg ? (cg.includes('gold') ? 'oro' : 'cripto') : (g.type || 'accion'), platform: g.platform,
-            quantity: 0, avgCost: 0, price: 0, change24h: null, priceUpdated: null, priceSource: '', coingeckoId: cg, trades: [] };
-          S.holdings.push(h);
-          changeTrades(h, () => trades, [], { resetGap: true });
-        } else if (p.mode === 'replace') {
-          // Las compras de antes se borran (la plata que movieron queda en Movimientos, sin vínculo)
-          const old = (h.trades || []).map((t) => t.id);
-          for (const t of S.transactions) if (t.holdingId === h.id && old.includes(t.tradeId)) { delete t.tradeId; delete t.holdingId; }
-          h.initial = null;
-          changeTrades(h, () => trades, old, { resetGap: true });
-        } else {
-          changeTrades(h, (list) => [...list, ...trades]);
-        }
-        if (g.platform) h.platform = g.platform;
-        added += trades.length;
+      const res = planImportAll(groups, v);
+      const bad = res.find((r) => r.error);
+      if (bad) return `${(bad.h || bad.g).symbol}: ${bad.error}`;
+      if (!res.some((r) => r.add.length || r.removed.length)) return 'No marcaste ninguna línea para cargar.';
+      if (v.replaceAll) {
+        const n = res.reduce((s, r) => s + r.removed.length, 0);
+        setTimeout(async () => {
+          const ok = await confirmDlg('Reemplazar todo lo importado', `Se borran <b>${n}</b> operación(es) que vinieron de importaciones anteriores y se cargan las <b>${res.reduce((s, r) => s + r.add.length, 0)}</b> marcadas de este texto. Las operaciones que cargaste a mano no se tocan.`, 'Reemplazar');
+          if (ok) apply(v, res);
+        }, 80);
+        return;
       }
-      snapshot(); save();
-      toast(`Importado: ${added} compra(s) en ${groups.length} activo(s)${dupN ? ` · ${dupN} repetida(s) no se cargaron` : ''}.`, 4500);
-      syncPriceHistory();
-      setTimeout(() => { go('inversiones'); refreshAll({ silent: true }); }, 50);
+      apply(v, res);
     },
   });
   paint(Object.fromEntries([...$('#dlgForm').elements].filter((e) => e.name).map((e) => [e.name, e.type === 'checkbox' ? e.checked : e.value])));
@@ -7649,61 +7902,85 @@ function accountForm(a) {
         closingDay: v.type === 'credito' ? v.closingDay : '', dueDay: v.type === 'credito' ? v.dueDay : '', notes: v.notes,
         apy, apySource, apyOffset, apyAccrue: apy > 0 && !!v.apyAccrue, apyLastAccrual: todayISO(),
       };
-      // Si cambiaste el saldo desde acá, queda anotado igual que en "Actualizar saldo" (para el informe y para sincronizar)
+      // Si cambiaste el saldo desde acá, se pregunta qué fue la diferencia (igual que en "Actualizar saldo")
+      let newBalance = null;
       if (!isNew && changes.currency === a.currency) {
         const diff = round2(changes.balance - (Number(a.balance) || 0));
-        if (Math.abs(diff) > 0.005) {
-          const out = a.type === 'credito' ? diff > 0 : diff < 0;
-          changes.balanceSetAt = new Date().toISOString();
-          S.balanceLog = S.balanceLog || [];
-          S.balanceLog.push({ id: uid(), accountId: a.id, date: todayISO(), delta: out ? -Math.abs(diff) : Math.abs(diff), currency: a.currency });
-          if (S.balanceLog.length > 500) S.balanceLog.shift();
-        }
+        if (Math.abs(diff) > 0.005) { newBalance = changes.balance; changes.balance = Number(a.balance) || 0; }
       }
       if (isNew) S.accounts.push({ id: uid(), ...changes }); else Object.assign(a, changes);
       snapshot(); save(); render();
+      if (newBalance != null) setTimeout(() => balanceForm(a, newBalance), 80);
       if (!rate(v.currency)) refreshAll({ silent: true });
     },
   });
 }
 
-function balanceForm(a) {
+/* Corregir el saldo de una cuenta: la app pregunta qué fue la diferencia, así no distorsiona tus números.
+   - Gasto / Ingreso que olvidé: cuentan como gasto o ingreso propio (como antes: "Ajuste de saldo").
+   - Interés de la cuenta: va a rendimientos de inversión (en una tarjeta de crédito, es interés cobrado: gasto).
+   - Diferencia de tipo de cambio / P2P y Corrección sin efecto: NO cuentan como gasto ni ingreso (ni en el ahorro,
+     ni en la tasa, ni en "Hoy podés gastar"), pero quedan en el informe en su propio grupo. */
+const BAL_REASONS = [
+  ['gasto', 'Gasto que olvidé registrar'],
+  ['ingreso', 'Ingreso que olvidé registrar'],
+  ['interes', 'Interés de la cuenta'],
+  ['fx', 'Diferencia de tipo de cambio / P2P'],
+  ['none', 'Corrección sin efecto (error de carga)'],
+];
+const BAL_REASON_HINT = {
+  gasto: 'Cuenta como gasto propio: baja tu ahorro y lo que podés gastar.',
+  ingreso: 'Cuenta como ingreso propio.',
+  interes: 'Va a rendimientos de inversión: no es plata "para gastar" y no cambia tu tasa de ahorro.',
+  fx: 'No cuenta como gasto ni ingreso: queda en el informe como "Diferencia de cambio".',
+  none: 'No cuenta como gasto ni ingreso: queda en el informe como "Corrección de saldo".',
+};
+// El movimiento que deja una corrección de saldo (null si la combinación no tiene sentido: devuelve el motivo del error)
+function balanceFixTx(a, diff, reason, date = todayISO()) {
+  const isCredit = a.type === 'credito';
+  const out = isCredit ? diff > 0 : diff < 0; // salió plata (o aumentó la deuda)
+  if (reason === 'gasto' && !out) return { error: 'La diferencia es plata que entró: elegí "Ingreso que olvidé", "Interés", "Diferencia de tipo de cambio" o "Corrección sin efecto".' };
+  if ((reason === 'ingreso' || (reason === 'interes' && !isCredit)) && out) return { error: 'La diferencia es plata que salió: elegí "Gasto que olvidé", "Diferencia de tipo de cambio" o "Corrección sin efecto".' };
+  if (reason === 'interes' && isCredit && !out) return { error: 'En una tarjeta, el interés aumenta la deuda: elegí otro motivo.' };
+  const base = { id: uid(), created: new Date().toISOString(), type: out ? 'gasto' : 'ingreso', date, time: nowTime(), accountId: a.id, amount: Math.abs(diff), adjustKind: reason };
+  if (reason === 'gasto' || reason === 'ingreso') return { tx: { ...base, category: out ? 'Otros gastos' : 'Otros ingresos', note: 'Ajuste de saldo', adjust: true } };
+  if (reason === 'interes') return { tx: isCredit ? { ...base, category: INTEREST, note: 'Interés de la tarjeta (ajuste de saldo)' }
+    : { ...base, category: 'Intereses', note: 'Interés de la cuenta (ajuste de saldo)', invIncome: true } };
+  if (reason === 'fx') return { tx: { ...base, category: 'Diferencia de cambio', note: 'Diferencia de tipo de cambio / P2P', balFix: 'fx' } };
+  return { tx: { ...base, category: 'Corrección de saldo', note: 'Corrección de saldo', balFix: 'none' } };
+}
+function balanceForm(a, preset = null) {
   const isCredit = a.type === 'credito';
   const cur0 = Number(a.balance) || 0;
   openForm({
     title: `${isCredit ? 'Deuda' : 'Saldo'} de ${a.name}`,
     fields: [
-      { name: 'balance', label: `${isCredit ? 'Deuda actual' : 'Saldo actual'} (${a.currency})`, type: 'number', value: a.balance, full: true,
+      { name: 'balance', label: `${isCredit ? 'Deuda actual' : 'Saldo actual'} (${a.currency})`, type: 'number', value: preset ?? a.balance, full: true,
         hint: 'Usalo para corregir el saldo y que coincida con tu banco/app.' },
       { type: 'html', html: '<div id="balHint" class="fx-hint"></div>' },
-      { name: 'asTx', label: 'Registrar la diferencia como un movimiento de ajuste', type: 'checkbox', value: true, full: true,
-        hint: 'Así queda en tus movimientos y en el informe. Desmarcalo si sólo querés corregir el número.',
+      { name: 'reason', label: '¿Qué fue la diferencia?', type: 'select', value: '', full: true, options: [['', 'Elegí una opción…'], ...BAL_REASONS],
         showIf: (v) => Math.abs((v.balance || 0) - cur0) > 0.005 },
+      { type: 'html', html: '<div id="reasonHint" class="small muted"></div>' },
     ],
     onInput: (form, v) => {
       const diff = round2((v.balance || 0) - cur0);
       $('#balHint').innerHTML = Math.abs(diff) > 0.005
         ? `La app calculaba <b class="money">${fmtIn(cur0, a.currency)}</b>. ${(isCredit ? diff > 0 : diff < 0) ? 'Salieron' : 'Entraron'} <b class="money">${fmtIn(Math.abs(diff), a.currency)}</b> que no están registrados.` : '';
+      const rh = $('#reasonHint'); if (rh) rh.textContent = Math.abs(diff) > 0.005 ? BAL_REASON_HINT[v.reason] || '' : '';
     },
     onSubmit: (v) => {
       const next = v.balance || 0, diff = round2(next - cur0);
       if (Math.abs(diff) > 0.005) {
-        const out = isCredit ? diff > 0 : diff < 0; // salió plata (o aumentó la deuda)
-        if (v.asTx) {
-          const tx = { id: uid(), created: new Date().toISOString(), type: out ? 'gasto' : 'ingreso', date: todayISO(), time: nowTime(), accountId: a.id,
-            amount: Math.abs(diff), category: out ? 'Otros gastos' : 'Otros ingresos', note: 'Ajuste de saldo', adjust: true };
-          S.transactions.push(tx); applyTx(tx, 1);
-        } else {
-          a.balance = next;
-          a.balanceSetAt = new Date().toISOString(); // si corregís el saldo a mano en un dispositivo, el otro lo respeta al sincronizar
-          // Para el informe: el saldo cambió sin movimientos registrados
-          S.balanceLog.push({ id: uid(), accountId: a.id, date: todayISO(), delta: out ? -Math.abs(diff) : Math.abs(diff), currency: a.currency });
-          if (S.balanceLog.length > 500) S.balanceLog.shift();
-        }
+        if (!v.reason) return '¿Qué fue la diferencia? Elegí una opción.';
+        const r = balanceFixTx(a, diff, v.reason);
+        if (r.error) return r.error;
+        S.transactions.push(r.tx); applyTx(r.tx, 1);
       }
       snapshot(); save(); render();
     },
   });
+  // (si viene con un saldo nuevo ya escrito, la explicación aparece enseguida)
+  if (preset != null) $('#dlgForm')?.elements.balance?.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 /* ---------------- Acciones: movimientos ---------------- */
@@ -8219,7 +8496,13 @@ const ACTIONS = {
       applyTx(t, -1); S.transactions = S.transactions.filter((x) => x !== t); tombstone(t.id); snapshot(); save(); render();
     }
   },
-  saveKey: () => { S.settings.finnhubKey = $('#setFinnhub').value.trim(); save(); toast('Clave guardada.'); refreshAll(); },
+  saveKey: () => {
+    S.settings.finnhubKey = $('#setFinnhub').value.trim();
+    if ($('#setTwelve')) S.settings.twelveKey = $('#setTwelve').value.trim();
+    save(); toast('Claves guardadas.'); refreshAll();
+    syncPriceHistory(); // con una clave nueva, se completan los cierres que falten
+  },
+  priceDay: (id) => { const h = byId(S.holdings, id); if (h) priceDayForm(h); },
   copyPrompt: async () => {
     try { await navigator.clipboard.writeText(CHAT_PROMPT); toast('Pedido copiado. Pegalo en tu chat.'); }
     catch (e) { const r = document.createRange(); r.selectNodeContents($('#chatPrompt')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Seleccionado: copialo con Ctrl+C.'); }
