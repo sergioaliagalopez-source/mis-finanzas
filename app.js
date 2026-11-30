@@ -1109,6 +1109,7 @@ function viewCuentas() {
       ${a.notes ? `<div class="muted small">${esc(a.notes)}</div>` : ''}
       <div class="row-actions" style="justify-content:flex-start">
         <button class="btn sm" data-action="setBalance" data-id="${a.id}">${isCredit ? 'Actualizar deuda' : 'Actualizar saldo'}</button>
+        <button class="btn sm" data-action="accMovs" data-id="${a.id}">Movimientos</button>
         ${isCredit ? `<button class="btn sm" data-action="payCard" data-id="${a.id}">Pagar</button>` : `<button class="btn sm" data-action="transferFrom" data-id="${a.id}">${icon('swap', 14)} Pasar</button>`}
         <button class="btn sm ghost" data-action="editAccount" data-id="${a.id}">Editar</button>
         <button class="btn sm ghost danger" data-action="delAccount" data-id="${a.id}" title="Eliminar">✕</button>
@@ -7839,9 +7840,12 @@ function importHoldings(text) {
       if (bad) return `${(bad.h || bad.g).symbol}: ${bad.error}`;
       if (!res.some((r) => r.add.length || r.removed.length)) return 'No marcaste ninguna línea para cargar.';
       if (v.replaceAll) {
-        const n = res.reduce((s, r) => s + r.removed.length, 0);
+        const del = res.reduce((s, r) => s + r.removed.length, 0), delAssets = res.filter((r) => r.removed.length).length;
+        const add = res.reduce((s, r) => s + r.add.length, 0), skip = P.lots.length - add;
         setTimeout(async () => {
-          const ok = await confirmDlg('Reemplazar todo lo importado', `Se borran <b>${n}</b> operación(es) que vinieron de importaciones anteriores y se cargan las <b>${res.reduce((s, r) => s + r.add.length, 0)}</b> marcadas de este texto. Las operaciones que cargaste a mano no se tocan.`, 'Reemplazar');
+          const ops = (k) => (k === 1 ? 'operación' : 'operaciones');
+          const ok = await confirmDlg('Reemplazar todo lo importado', `<b>Se van a borrar ${del}</b> ${ops(del)} de importaciones anteriores${delAssets ? ` (en ${delAssets} activo${delAssets === 1 ? '' : 's'})` : ''}.<br>
+            <b>Se van a cargar ${add}</b> ${ops(add)} de este texto${skip ? ` (${skip} sin marcar: ${skip === 1 ? 'no se carga' : 'no se cargan'})` : ''}.<br>Las operaciones que cargaste a mano no se tocan.`, 'Reemplazar');
           if (ok) apply(v, res);
         }, 80);
         return;
@@ -7948,6 +7952,52 @@ function balanceFixTx(a, diff, reason, date = todayISO()) {
     : { ...base, category: 'Intereses', note: 'Interés de la cuenta (ajuste de saldo)', invIncome: true } };
   if (reason === 'fx') return { tx: { ...base, category: 'Diferencia de cambio', note: 'Diferencia de tipo de cambio / P2P', balFix: 'fx' } };
   return { tx: { ...base, category: 'Corrección de saldo', note: 'Corrección de saldo', balFix: 'none' } };
+}
+// Un ajuste de saldo ya guardado: se puede cambiar qué fue (las mismas 5 opciones). Ahorro, tasa, "Hoy podés gastar" e informe
+// se recalculan solos porque salen de los movimientos. (Los de antes, sin motivo, son "gasto/ingreso que olvidé")
+const isBalanceFixTx = (t) => !!(t.adjustKind || t.adjust || t.balFix);
+const balReasonOf = (t) => t.adjustKind || t.balFix || (t.type === 'gasto' ? 'gasto' : 'ingreso');
+// Cambia el motivo sin tocar el monto, la fecha ni la cuenta (el saldo no cambia). Devuelve un texto de error o null
+function setBalanceReason(t, reason) {
+  const a = S.accounts.find((x) => x.id === t.accountId);
+  if (!a) return 'La cuenta de este ajuste ya no existe.';
+  const out = t.type === 'gasto';
+  const diff = a.type === 'credito' ? (out ? t.amount : -t.amount) : (out ? -t.amount : t.amount);
+  const r = balanceFixTx(a, diff, reason, t.date);
+  if (r.error) return r.error;
+  for (const k of ['adjust', 'balFix', 'invIncome', 'adjustKind', 'category', 'note']) delete t[k];
+  const { id, created, date, time, accountId, amount, type, ...rest } = r.tx;
+  Object.assign(t, rest);
+  return null;
+}
+function balanceReasonForm(t) {
+  const a = S.accounts.find((x) => x.id === t.accountId);
+  if (!a) return quickEntry(null, t);
+  openForm({
+    title: 'Ajuste de saldo',
+    fields: [
+      { type: 'html', html: `<p class="small" style="margin:0;color:var(--text-2)">${fmtDate(t.date)} · ${esc(a.name)}: ${t.type === 'gasto' ? 'salieron' : 'entraron'} <b class="money">${fmtIn(t.amount, a.currency)}</b> que no estaban registrados.</p>` },
+      { name: 'reason', label: '¿Qué fue la diferencia?', type: 'select', value: balReasonOf(t), full: true, options: BAL_REASONS },
+      { type: 'html', html: `<div id="reasonHint" class="small muted">${esc(BAL_REASON_HINT[balReasonOf(t)] || '')}</div>` },
+      { name: 'remove', label: 'Borrar este ajuste (el saldo vuelve a como estaba antes)', type: 'checkbox', full: true },
+    ],
+    onInput: (form, v) => { const rh = $('#reasonHint'); if (rh) rh.textContent = BAL_REASON_HINT[v.reason] || ''; },
+    onSubmit: (v) => {
+      if (v.remove) {
+        applyTx(t, -1);
+        S.transactions = S.transactions.filter((x) => x !== t);
+        tombstone(t.id);
+        snapshot(); save(); render();
+        toast('Ajuste borrado ✓');
+        return;
+      }
+      if (v.reason === balReasonOf(t)) return;
+      const err = setBalanceReason(t, v.reason);
+      if (err) return err;
+      save(); render();
+      toast(`Ahora es: ${BAL_REASONS.find(([k]) => k === v.reason)[1].toLowerCase()} ✓`);
+    },
+  });
 }
 function balanceForm(a, preset = null) {
   const isCredit = a.type === 'credito';
@@ -8470,8 +8520,11 @@ const ACTIONS = {
     if (t.loanId) return go('prestamos');
     if (t.type === 'transferencia') return transferForm(null, t);
     if (t.investment) return txForm(null, t);
+    if (isBalanceFixTx(t)) return balanceReasonForm(t);
     quickEntry(null, t);
   },
+  // Los movimientos de una cuenta (su historial): Movimientos filtrado por esa cuenta
+  accMovs: (id) => { S.settings.txAccount = id; S.settings.txMonth = ''; txQuery = ''; save(false); go('movimientos'); },
   // ‹ Mes › de Programados y Fijos (data-id "sched|-1" o "fix|2026-10")
   // (desde el mes que se está mostrando, que puede estar ajustado al rango con datos)
   periodShift: (id) => { const [k, d] = id.split('|'); const shown = k === 'fix' ? fixMonthNow() : periodMonth[k] || currentMonth(); periodMonth[k] = addMonths(shown, Number(d)); render(); },

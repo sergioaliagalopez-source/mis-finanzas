@@ -588,6 +588,27 @@
     eq(JSON.stringify([spendPlan().budget, spendPlan().spent, monthStats('2026-11')]), before, 'Presupuesto, gasto y ahorro iguales');
     eq(S.accounts[0].balance, 20000 - 200 + 150 - 80 + 30, 'El saldo sí cambia');
   });
+  caso(G12, 'Cambiar el motivo de un ajuste guardado recalcula ahorro y presupuesto', () => {
+    base();
+    const t = balanceFixTx(S.accounts[0], -300, 'gasto').tx; t.date = '2026-11-14'; S.transactions.push(t); applyTx(t, 1);
+    const conGasto = [monthStats('2026-11').expense, spendPlan().spent], saldo = S.accounts[0].balance;
+    eq(setBalanceReason(t, 'fx'), null, 'Sin error');
+    eq([t.balFix, t.adjust ?? null, t.category, nonFlow(t)], ['fx', null, 'Diferencia de cambio', true], 'Ahora es diferencia de cambio');
+    eq([monthStats('2026-11').expense, spendPlan().spent], [conGasto[0] - usd(300), conGasto[1] - usd(300)], 'Ya no cuenta como gasto');
+    eq(S.accounts[0].balance, saldo, 'El saldo no cambia');
+    setBalanceReason(t, 'gasto');
+    eq([monthStats('2026-11').expense, spendPlan().spent], conGasto, 'Vuelve a contar');
+    eq(t.id && S.transactions.filter((x) => x.id === t.id).length, 1, 'Es el mismo movimiento');
+  });
+  caso(G12, 'Ajustes de antes (sin motivo) se toman como gasto/ingreso olvidado y se pueden cambiar', () => {
+    fresh();
+    const t = { id: 'old', type: 'ingreso', date: '2026-11-10', accountId: 'bs', amount: 40, category: 'Otros ingresos', note: 'Ajuste de saldo', adjust: true };
+    S.transactions.push(t);
+    eq([isBalanceFixTx(t), balReasonOf(t)], [true, 'ingreso'], 'Se reconoce');
+    eq(setBalanceReason(t, 'interes'), null, 'A interés');
+    eq([isInvIncome(t), t.category], [true, 'Intereses'], 'Ahora es rendimiento');
+    yes(setBalanceReason(t, 'gasto'), 'Entró plata: "gasto" no corresponde');
+  });
   caso(G12, 'Motivo que no corresponde con la diferencia: avisa', () => {
     fresh();
     yes(balanceFixTx(S.accounts[0], 100, 'gasto').error, 'Entró plata y elegiste gasto');
