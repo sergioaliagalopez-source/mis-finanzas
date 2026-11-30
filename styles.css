@@ -1018,3 +1018,7 @@ body.simple .nav-full { display: none !important; }
 body:not(.simple) .nav-simple { display: none !important; }
 .more-mode { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; flex-wrap: wrap; }
 .mode-seg button { min-width: 92px; }
+
+/* ---------------- Intereses y dividendos (detalle del activo) ---------------- */
+.hist-split { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.hist-split b { font-size: 17px; }

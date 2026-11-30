@@ -381,6 +381,135 @@
     eq(fundMeta(S.recurring.find((x) => x.name === 'Seguro')), ' · se aparta desde diciembre', 'Aviso en Fijos');
   });
 
+  /* ---------------- Inversiones: intereses, recompensas y dividendos ---------------- */
+  const G9 = 'Inversiones: intereses y dividendos';
+  // BTC a US$ 50.000 hoy, con una compra de 0,1 a US$ 40.000
+  function btc(compras = [{ id: 'b1', date: '2026-10-01', side: 'compra', qty: 0.1, price: 40000, fee: 0 }]) {
+    fresh();
+    const h = { id: 'h1', symbol: 'BTC', name: 'Bitcoin', assetType: 'cripto', platform: 'Exchange', quantity: 0, avgCost: 0, price: 50000, trades: [] };
+    S.holdings.push(h);
+    const err = changeTrades(h, (list) => [...list, ...compras]);
+    if (err) throw new Error(err);
+    return h;
+  }
+  caso(G9, 'Las compras, ventas y ajustes se calculan igual que antes', () => {
+    const h = btc([
+      { id: 'b1', date: '2026-10-01', side: 'compra', qty: 0.1, price: 40000, fee: 10 },
+      { id: 'b2', date: '2026-10-05', side: 'compra', qty: 0.1, price: 60000, fee: 0 },
+      { id: 's1', date: '2026-10-09', side: 'venta', qty: 0.05, price: 55000, fee: 0 },
+      { id: 'a1', date: '2026-10-10', side: 'ajuste', qty: 0.01, price: 0, fee: 0 },
+    ]);
+    eq(h.avgCost, (4000 + 10 + 6000) / 0.2, 'Precio promedio');
+    eq(h.quantity, 0.16, 'Cantidad');
+    eq(holdingCost(h), 0.16 * ((4000 + 10 + 6000) / 0.2), 'Costo (como antes)');
+    eq(h.freeQty ?? null, null, 'Sin unidades recibidas');
+  });
+  caso(G9, 'Un interés suma unidades sin cambiar el precio promedio ni lo invertido', () => {
+    const h = btc();
+    const r = addInvIncome(h, { kind: 'interes', date: '2026-11-10', qty: 0.001 });
+    yes(r.trade, `Se registró (${r})`);
+    eq(h.quantity, 0.101, 'Cantidad');
+    eq(h.avgCost, 40000, 'Precio promedio sin cambios');
+    eq(holdingCost(h), 4000, 'Lo invertido sin cambios');
+    eq(holdingValue(h), 0.101 * 50000, 'El valor sí sube');
+    eq(r.trade.usd, 50, 'Valor el día que llegó');
+  });
+  caso(G9, 'Un interés en USD se pasa a unidades con el precio', () => {
+    const h = btc();
+    addInvIncome(h, { kind: 'interes', date: '2026-11-10', usd: 50 });
+    eq(h.quantity, 0.101, 'Cantidad (50 / 50.000 = 0,001)');
+  });
+  caso(G9, 'Una venta después de un interés saca en la misma proporción', () => {
+    const h = btc();
+    addInvIncome(h, { kind: 'interes', date: '2026-11-01', qty: 0.1 });
+    changeTrades(h, (list) => [...list, { id: 's1', date: '2026-11-05', side: 'venta', qty: 0.1, price: 50000, fee: 0 }]);
+    eq(h.quantity, 0.1, 'Cantidad');
+    eq(h.freeQty, 0.05, 'La mitad de lo que queda es recibido');
+    eq(h.avgCost, 40000, 'Precio promedio sin cambios');
+    eq(holdingCost(h), 2000, 'Invertido: la mitad');
+  });
+  caso(G9, 'Dividendo en efectivo: entra a la cuenta como ingreso de inversión', () => {
+    const h = btc();
+    const before = spendPlan().income;
+    const r = addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-10', usd: 12.5, accountId: 'us' });
+    eq(S.accounts.find((a) => a.id === 'us').balance, 12.5, 'Saldo de la cuenta');
+    const t = S.transactions.find((x) => x.tradeId === r.trade.id);
+    eq([t.type, t.category, nonFlow(t)], ['ingreso', 'Dividendos', true], 'Movimiento');
+    eq(h.quantity, 0.1, 'No cambia la cantidad');
+    eq(spendPlan().income, before, 'No cuenta como plata para gastar');
+  });
+  caso(G9, 'Dividendo en efectivo a una cuenta en Bs: se convierte', () => {
+    const h = btc();
+    addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-15', usd: 10, accountId: 'bs' });
+    eq(S.accounts.find((a) => a.id === 'bs').balance, 20000 + 100, 'Bs 100 más');
+  });
+  caso(G9, 'Al corregir un dividendo en efectivo, la cuenta queda con el monto nuevo', () => {
+    const h = btc();
+    const r = addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-10', usd: 12.5, accountId: 'us' });
+    addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-10', usd: 20, accountId: 'us' }, r.trade);
+    eq(S.accounts.find((a) => a.id === 'us').balance, 20, 'Saldo');
+    eq(S.transactions.filter((x) => x.tradeId === r.trade.id).length, 1, 'Un solo movimiento');
+  });
+  caso(G9, 'Dividendo reinvertido: suma unidades sin costo', () => {
+    const h = btc();
+    addInvIncome(h, { kind: 'dividendo', date: '2026-11-10', qty: 0.002 });
+    eq([h.quantity, h.freeQty, h.avgCost], [0.102, 0.002, 40000], 'Cantidad, recibido y precio promedio');
+  });
+  caso(G9, 'Ajustar a saldo real: si la plataforma muestra más, registra la diferencia', () => {
+    const h = btc();
+    const r = syncRealQty(h, 0.1012);
+    eq(r.diff, 0.0012, 'Diferencia');
+    eq([r.trade.side, r.trade.src], ['interes', 'saldo'], 'Registrada como interés');
+    eq([h.quantity, h.avgCost], [0.1012, 40000], 'Cantidad nueva, mismo precio promedio');
+  });
+  caso(G9, 'Ajustar a saldo real: si muestra menos, avisa y no registra nada', () => {
+    const h = btc();
+    const r = syncRealQty(h, 0.09);
+    yes(r.error && r.error.includes('MENOS'), 'Avisa');
+    eq([h.quantity, h.trades.length], [0.1, 1], 'Nada cambió');
+    eq(syncRealQty(h, 0.1).diff, 0, 'Si coincide, no hace nada');
+  });
+  caso(G9, 'Importación: "type" opcional (sin type = compra; el tipo de activo de antes sigue andando)', () => {
+    fresh();
+    const P = parseImport(JSON.stringify([
+      { symbol: 'SPY', quantity: 1, avgCost: 500, purchaseDate: '2026-10-01' },
+      { symbol: 'ETH', quantity: 2, avgCost: 3000, purchaseDate: '2026-10-02', type: 'cripto' },
+      { symbol: 'BTC', type: 'interest', quantity: 0.001, date: '2026-11-01' },
+      { symbol: 'SPY', type: 'dividend', total: 3.2, date: '2026-11-02' },
+      { symbol: 'SPY', type: 'dividend', quantity: 0.01, date: '2026-11-03' },
+      { symbol: 'SPY', type: 'sell', quantity: 0.5, avgCost: 520, date: '2026-11-04' },
+      { symbol: 'BTC', type: 'interest', quantity: 0.001 },
+    ]));
+    eq(P.lots.map((l) => l.op), ['buy', 'buy', 'interest', 'dividend', 'dividend', 'sell'], 'Operaciones');
+    eq(P.lots[1].type, 'cripto', 'Tipo de activo de antes');
+    eq([P.lots[3].cash, P.lots[4].cash], [3.2, 0], 'Dividendo en efectivo / reinvertido');
+    eq(P.bad.length, 1, 'Interés sin fecha: no se carga');
+  });
+  caso(G9, 'Importación: arma las operaciones correctas', () => {
+    fresh();
+    const P = parseImport(JSON.stringify([
+      { symbol: 'SPY', quantity: 1, avgCost: 500, purchaseDate: '2026-10-01' },
+      { symbol: 'SPY', type: 'dividend', quantity: 0.01, date: '2026-11-03' },
+      { symbol: 'SPY', type: 'dividend', total: 3.2, date: '2026-11-02' },
+      { symbol: 'SPY', type: 'sell', quantity: 0.5, avgCost: 520, date: '2026-11-04' },
+    ]));
+    const p = planImport({ k: 0, symbol: 'SPY', lots: P.lots, h: null }, {});
+    eq(p.trades.map((t) => t.side), ['compra', 'dividendo', 'dividendo', 'venta'], 'Operaciones');
+    eq(p.q, 0.51, 'Cantidad final');
+    eq(p.avg, 500, 'Precio promedio (sólo de la compra)');
+  });
+  caso(G9, 'Informe: separa ganancia por precio de intereses/dividendos', () => {
+    const h = btc();
+    addInvIncome(h, { kind: 'interes', date: '2026-11-10', qty: 0.001 });
+    addInvIncome(h, { kind: 'dividendo', cash: true, date: '2026-11-12', usd: 10 });
+    const inc = invIncomeIn(h, '2026-11');
+    eq([inc.units, inc.unitsUSD, inc.cash, inc.total], [0.001, 50, 10, 60], 'Ingresos del mes');
+    eq(invIncomeIn(h, '2026-10').total, 0, 'Octubre: nada');
+    const s = holdingSplit(h);
+    eq(s.priceGain, 0.1 * (50000 - 40000), 'Ganancia por precio (sólo lo comprado)');
+    eq(s.income, 0.001 * 50000 + 10, 'Ingresos por intereses/dividendos');
+  });
+
   /* ---------------- Aviso de respaldo ---------------- */
   const G7 = 'Aviso de respaldo';
   // Simula el estado de la sincronización en este teléfono y lo deja como estaba
