@@ -928,7 +928,8 @@ function viewResumen() {
   ${installBannerHTML()}
   ${cashWarnHTML()}
   ${dueSoonBanner()}
-  ${feeWarnHTML()}`;
+  ${feeWarnHTML()}
+  ${pauseAskHTML()}`;
 
   // Modo simple: lo del día a día (cuánto hay en las cuentas, cuánto podés gastar, qué falta pagar y lo último que cargaste)
   if (isSimple()) {
@@ -960,6 +961,7 @@ function viewResumen() {
   ${cashWarnHTML()}
   ${dueSoonBanner()}
   ${feeWarnHTML()}
+  ${pauseAskHTML()}
   <section class="card hero">
     <div class="label">Patrimonio hoy${t.lent ? ' <span class="muted small">(sin lo prestado)</span>' : ''}</div>
     <div class="hero-value money">${fmtMoney(t.netWorth)}</div>
@@ -1233,7 +1235,29 @@ const skipped = (r, m) => (r.skip || []).includes(m) || pausedAt(r, m);
 function pausedAt(r, m) {
   const p = r.pause;
   if (!p || !m) return false;
+  if (p.open && m.length !== 10) { const d = payDateIn(r, m); return !!d && d >= p.from && !(p.charge || []).includes(m); }
   return m.length === 10 ? m >= p.from && m <= p.to : (p.months || []).includes(m);
+}
+/* Pausa sin fecha de vuelta: r.pause = { from, to: OPEN_END, open: true, note, asked, charge: ['AAAA-MM'…] }.
+   Todo cobro desde "from" queda pausado hasta que la retomes (charge = meses que elegiste cobrar igual).
+   asked = la última vez que te preguntamos si la seguís pausando (cada PAUSE_ASK_DAYS días aparece el aviso en Inicio). */
+const OPEN_END = '9999-12-31', PAUSE_ASK_DAYS = 60;
+// Retomar: la pausa pasa a terminar ayer (lo que no se cobró mientras estuvo pausada queda sin cobrar)
+function endOpenPause(r) {
+  const p = r.pause; if (!p?.open) return;
+  const y = addDays(todayISO(), -1);
+  if (p.from > y) { delete r.pause; return; }
+  const weekly = freqOf(r) === 'semanal';
+  const months = weekly ? [] : pauseMonths(r, p.from, y).filter((m) => !(p.charge || []).includes(m));
+  if (!weekly && !months.length) { delete r.pause; return; }
+  r.pause = { from: p.from, to: y, ...(p.note ? { note: p.note } : {}), ...(weekly ? {} : { months }) };
+}
+const pauseAskDue = (r) => !!r.pause?.open && repeats(r) && r.pause.from <= todayISO() && addDays(r.pause.asked || r.pause.from, PAUSE_ASK_DAYS) <= todayISO();
+function pauseAskHTML() {
+  return S.recurring.filter(pauseAskDue).map((r) => `<div class="banner"><div><b>${esc(r.name)}</b> está pausada desde el ${fmtDate(r.pause.from)}. ¿La retomás o la cancelás?</div>
+    <div class="toolbar" style="margin-top:8px"><button class="btn sm primary" data-action="pauseResume" data-id="${r.id}">Retomar</button>
+    <button class="btn sm" data-action="pauseCancel" data-id="${r.id}">Cancelar</button>
+    <button class="btn sm ghost" data-action="pauseKeep" data-id="${r.id}">Sigue pausada</button></div></div>`).join('');
 }
 const isPaused = (r, m = currentMonth()) => freqOf(r) === 'semanal' ? !!r.pause && r.pause.to >= `${m}-01` && r.pause.from <= `${m}-31` : pausedAt(r, m);
 // Fecha en que vence (o se cobra) un fijo en el mes m, con el día que se le indique
@@ -1265,6 +1289,7 @@ function nextChargeDate(r) {
 function pauseText(r) {
   const p = r.pause;
   if (!p || p.to < todayISO()) return '';
+  if (p.open) return ` · Pausada desde el ${fmtDate(p.from).slice(0, 5)}, sin fecha de vuelta${p.note ? ` (${esc(p.note)})` : ''}`;
   const months = (p.months || []).filter((m) => m >= currentMonth());
   const what = freqOf(r) === 'semanal' ? `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`
     : months.length ? `no se cobra en ${months.map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`;
@@ -1278,8 +1303,9 @@ function pauseForm(r) {
     fields: [
       { type: 'html', html: `<p class="small" style="margin:0;color:var(--text-2)">Mientras dure la pausa ${r.type === 'ingreso' ? 'no se espera' : 'no se cobra ni se separa de lo que podés gastar'}. Los meses anteriores no cambian.</p>` },
       { name: 'from', label: canResume ? 'Desde (el próximo cobro)' : 'Desde', type: 'date', value: p?.from || nextChargeDate(r), required: true },
-      { name: 'to', label: 'Hasta', type: 'date', value: p?.to || '', required: true },
-      ...(canResume ? [{ name: 'resume', label: '¿Cuándo volvés a pagar? (opcional)', type: 'date', value: p?.resume || '', full: true,
+      { name: 'open', label: 'Sin fecha de vuelta', type: 'checkbox', value: !!p?.open, full: true },
+      { name: 'to', label: 'Hasta', type: 'date', value: p && !p.open ? p.to : '', required: true, showIf: (v) => !v.open },
+      ...(canResume ? [{ name: 'resume', label: '¿Cuándo volvés a pagar? (opcional)', type: 'date', value: p?.resume || '', full: true, showIf: (v) => !v.open,
         hint: `Desde ese pago se cobra ese día de cada mes (hoy es el día ${r.day}).` }] : []),
       { name: 'note', label: 'Motivo', value: p?.note || '', placeholder: 'Opcional · Ej.: Viaje', full: true },
       { type: 'html', html: '<div id="pauseHint" class="fx-hint"></div>' },
@@ -1288,6 +1314,10 @@ function pauseForm(r) {
     submitLabel: 'Pausar',
     onInput: (form, v) => {
       const el = $('#pauseHint'); if (!el) return;
+      if (v.open) {
+        el.innerHTML = v.from ? `No se ${r.type === 'ingreso' ? 'espera' : 'cobra'} desde el <b>${fmtDate(v.from)}</b> hasta que la retomes. Cada 2 meses te pregunto si la seguís pausando o la cancelás.` : '';
+        return;
+      }
       if (!v.from || !v.to || v.to < v.from) { el.textContent = ''; return; }
       if (weekly) { const n = Math.round((Date.parse(v.to) - Date.parse(v.from)) / 864e5 / 7) + 1; el.innerHTML = `No se ${r.type === 'ingreso' ? 'espera' : 'cobra'} ninguna semana entre el ${fmtDate(v.from)} y el ${fmtDate(v.to)} (≈ ${n}).`; return; }
       const ms = pauseMonths(r, v.from, v.to, v.resume);
@@ -1298,8 +1328,16 @@ function pauseForm(r) {
     },
     onSubmit: (v) => {
       if (v.remove) {
+        if (r.pause?.open) { endOpenPause(r); save(); render(); toast(`${r.name}: retomada ✓`); return; }
         if (r.pause?.prevDay && r.pause?.resume && r.pause.resume > todayISO()) r.day = r.pause.prevDay; // (todavía no volvía: recupera su día)
         delete r.pause; save(); render(); toast(`${r.name}: sin pausa ✓`); return;
+      }
+      if (v.open) {
+        if (!v.from) return 'Elegí desde cuándo.';
+        if (r.pause?.prevDay && r.pause?.resume && r.pause.resume > todayISO()) r.day = r.pause.prevDay; // (sin fecha de vuelta: conserva su día de cobro)
+        const keep = r.pause?.open ? { asked: r.pause.asked, charge: r.pause.charge } : {};
+        r.pause = { from: v.from, to: OPEN_END, open: true, ...(v.note ? { note: v.note.trim() } : {}), asked: keep.asked || todayISO(), ...(keep.charge?.length ? { charge: keep.charge } : {}) };
+        save(); render(); toast(`${r.name}: pausada sin fecha ✓`); return;
       }
       if (!v.from || !v.to) return 'Elegí desde y hasta cuándo.';
       if (v.to < v.from) return '"Hasta" tiene que ser después de "Desde".';
@@ -1320,6 +1358,7 @@ function pauseForm(r) {
 }
 // Cobrar igual un mes que había quedado dentro de la pausa
 function unpauseMonth(r, m) {
+  if (r.pause?.open) { r.pause.charge = [...new Set([...(r.pause.charge || []), m])]; return; }
   if (!r.pause?.months) return;
   r.pause.months = r.pause.months.filter((x) => x !== m);
   if (!r.pause.months.length && freqOf(r) !== 'semanal') delete r.pause;
@@ -1822,7 +1861,7 @@ function recurringForm(r, preset = null) {
   const accOpts = S.accounts.map((a) => [a.id, `${a.name} (${curLabel(a.currency)})`]);
   const kind0 = recKind(r);
   const p = r.pause && r.pause.to >= todayISO() ? r.pause : null;
-  const pauseInfo = p ? `<div class="rec-pause"><span>Pausada${(p.months || []).length ? `: no se cobra en ${(p.months || []).filter((m) => m >= currentMonth()).map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : ` del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`}${p.resume ? `. Vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}</span>
+  const pauseInfo = p ? `<div class="rec-pause"><span>Pausada${p.open ? ` desde el ${fmtDate(p.from).slice(0, 5)}, sin fecha de vuelta` : (p.months || []).length ? `: no se cobra en ${(p.months || []).filter((m) => m >= currentMonth()).map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : ` del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`}${p.resume ? `. Vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}</span>
       <button type="button" class="link-btn" data-close-run="pause">Cambiar</button></div>`
     : '<button type="button" class="btn sm wide" data-close-run="pause">Pausar unas fechas</button>';
   const isGasto = (v) => v.type !== 'ingreso';
@@ -9217,6 +9256,9 @@ const ACTIONS = {
   addRecurring: () => recurringForm(),
   addRecurringPreset: (i) => recurringForm(null, { ...RECURRING_PRESETS[Number(i)] }),
   editRecurring: (id) => recurringForm(byId(S.recurring, id)),
+  pauseResume: (id) => { const r = byId(S.recurring, id); if (!r) return; endOpenPause(r); processRecurring(); save(); render(); toast(`${r.name}: retomada ✓`); },
+  pauseCancel: (id) => { const r = byId(S.recurring, id); if (!r) return; endOpenPause(r); r.active = false; save(); render(); toast(`${r.name}: cancelada ✓ (los pagos anteriores quedan)`); },
+  pauseKeep: (id) => { const r = byId(S.recurring, id); if (!r?.pause) return; r.pause.asked = todayISO(); save(); render(); toast(`${r.name}: sigue pausada`); },
   payRecurring: (id) => { const [rid, m] = String(id).split('|'); payRecurringForm(byId(S.recurring, rid), m || null); },
   addSched: () => scheduledForm(),
   receipt: () => pickReceipt(),

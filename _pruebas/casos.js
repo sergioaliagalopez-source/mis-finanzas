@@ -730,6 +730,51 @@
     r.pause = { from: '2026-12-01', to: '2026-12-15' };
     eq(spendPlan().fixed, usd(150), 'Pausado el 3 y el 10');
   });
+  // Pausa sin fecha de vuelta
+  const pausarSinFecha = (r, from, asked = '2026-12-01') => { r.pause = { from, to: OPEN_END, open: true, asked }; };
+  caso(G15, 'Sin fecha de vuelta: no se cobra ningún mes hasta retomarla', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    const antes = spendPlan();
+    pausarSinFecha(r, '2026-12-12');
+    eq([pausedAt(r, '2026-11'), pausedAt(r, '2026-12'), pausedAt(r, '2027-06'), pausedAt(r, '2030-01')], [false, true, true, true], 'Noviembre se pagó; desde diciembre, pausado');
+    eq(spendPlan().pausedFree, usd(300), 'Liberado por la pausa');
+    eq(spendPlan().budget, antes.budget + usd(300), 'Hoy podés gastar sube');
+    eq(pauseText(r).includes('sin fecha de vuelta'), true, 'Se muestra como pausada sin fecha');
+    setNow('2027-03-20T12:00:00');
+    processRecurring();
+    eq(S.transactions.filter((t) => t.recurringId === r.id).length, 1, 'No se registró solo en ningún mes');
+  });
+  caso(G15, 'Sin fecha: retomarla no cobra los meses pausados', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    pausarSinFecha(r, '2026-12-12');
+    setNow('2027-03-05T12:00:00');
+    endOpenPause(r);
+    eq([r.pause.open, r.pause.to, r.pause.months], [undefined, '2027-03-04', ['2026-12', '2027-01', '2027-02']], 'La pausa termina ayer');
+    eq(pausedAt(r, '2027-03'), false, 'Marzo se cobra');
+    processRecurring();
+    setNow('2027-03-13T12:00:00');
+    processRecurring();
+    eq(S.transactions.filter((t) => t.recurringId === r.id).map((t) => t.date).sort(), ['2026-11-12', '2027-03-12'], 'Sólo se registra el 12/3');
+  });
+  caso(G15, 'Sin fecha: "Cobrar igual", cancelar y el aviso cada 2 meses', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    pausarSinFecha(r, '2026-12-12');
+    unpauseMonth(r, '2027-01');
+    eq([pausedAt(r, '2026-12'), pausedAt(r, '2027-01'), pausedAt(r, '2027-02')], [true, false, true], 'Enero se cobra igual');
+    eq(pauseAskDue(r), false, 'Recién pausada: sin aviso');
+    setNow('2027-01-29T12:00:00');
+    eq(pauseAskDue(r), false, 'A los 59 días: todavía no');
+    setNow('2027-01-30T12:00:00');
+    eq(pauseAskDue(r), true, 'A los 60 días: pregunta');
+    r.pause.asked = todayISO();
+    eq(pauseAskDue(r), false, '"Sigue pausada": vuelve a preguntar en 2 meses');
+    setNow('2027-02-20T12:00:00');
+    ACTIONS.pauseCancel(r.id);
+    eq([repeats(r), r.pause.months], [false, ['2026-12', '2027-02']], 'Cancelada: ya no se repite y los meses pausados quedan sin cobrar');
+  });
   caso(G15, 'Opcional u obligatorio: por categoría, y se puede cambiar', () => {
     setNow('2026-12-01T12:00:00');
     const r = gym();
