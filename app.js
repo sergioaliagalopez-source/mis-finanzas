@@ -319,7 +319,13 @@ function flushSave() {
 }
 // (al borrar los datos del dispositivo: que un guardado pendiente no los vuelva a escribir)
 const cancelSave = () => { clearTimeout(saveTimer); saveTimer = null; };
+// (cada vez que cambia algo tuyo, se revisa si hay que debitar el seguro de una cuenta: ej. entró plata y estaba pendiente)
+let feeRun = false;
 function save(edit = true) {
+  if (edit && !feeRun && S?.accounts?.some(hasFee)) {
+    feeRun = true;
+    try { const d = processAccountFees(); if (d.length) setTimeout(() => toast(`Se debitó: ${d.join(', ')}.`, 4500), 400); } finally { feeRun = false; }
+  }
   if (edit) S.editedAt = new Date().toISOString();
   stampEdits(edit ? S.editedAt : null);
   if (!saveTimer) saveTimer = setTimeout(flushSave, 40);
@@ -920,7 +926,8 @@ function viewResumen() {
   ${backupWarnHTML()}
   ${installBannerHTML()}
   ${cashWarnHTML()}
-  ${dueSoonBanner()}`;
+  ${dueSoonBanner()}
+  ${feeWarnHTML()}`;
 
   // Modo simple: lo del día a día (cuánto hay en las cuentas, cuánto podés gastar, qué falta pagar y lo último que cargaste)
   if (isSimple()) {
@@ -950,6 +957,7 @@ function viewResumen() {
   ${installBannerHTML()}
   ${cashWarnHTML()}
   ${dueSoonBanner()}
+  ${feeWarnHTML()}
   <section class="card hero">
     <div class="label">Patrimonio hoy${t.lent ? ' <span class="muted small">(sin lo prestado)</span>' : ''}</div>
     <div class="hero-value money">${fmtMoney(t.netWorth)}</div>
@@ -1106,6 +1114,7 @@ function viewCuentas() {
       ${extra}
       ${!isCredit && effectiveApy(a) > 0 ? `<div class="apy-line">${icon('trending', 14)} <b>${fmtNum(effectiveApy(a), 2)}% APY</b>${a.apySource === 'blend' ? ' · automático' : ''}
         <span class="muted money">· ~${fmtIn(bal * effectiveApy(a) / 100 / 12, a.currency)}/mes</span></div>` : ''}
+      ${feeLineHTML(a)}
       ${a.notes ? `<div class="muted small">${esc(a.notes)}</div>` : ''}
       <div class="row-actions" style="justify-content:flex-start">
         <button class="btn sm" data-action="setBalance" data-id="${a.id}">${isCredit ? 'Actualizar deuda' : 'Actualizar saldo'}</button>
@@ -1315,6 +1324,63 @@ function unpauseMonth(r, m) {
 
 /* Fijo opcional (gym, streaming…): se puede pausar o cancelar. Obligatorio: alquiler, servicios, cuotas.
    Por defecto, opcional según la categoría; se puede cambiar en cada fijo. Sólo cambia cómo se muestra (no los cálculos) */
+/* ---------------- Seguro o cargo mensual de una cuenta (tarjeta de débito, cuenta bancaria…) ----------------
+   a.fee = { name, amount, day, minBal, from: 'AAAA-MM', skip: [] }. Como el banco:
+   - En su día (o después), si el saldo alcanza (≥ saldo mínimo; por defecto, el monto) se debita solo.
+   - Si no alcanza, NO se debita (la cuenta nunca queda en negativo) y queda pendiente hasta que vuelva a haber saldo:
+     ahí se debita, del mes más viejo al más nuevo, cada uno a su mes. En una tarjeta de crédito suma a la deuda en su día.
+   - No es un fijo, pero sí se separa de "Hoy podés gastar" ("Cargos de tus cuentas") y figura en Pagos y en la proyección.
+   El movimiento tiene id fijo (fee_cuenta_mes): si dos dispositivos lo debitan, al sincronizar queda uno solo. */
+const hasFee = (a) => !!a?.fee && Number(a.fee.amount) > 0 && Number(a.fee.day) >= 1;
+const feeName = (a) => a.fee?.name || 'Seguro de la tarjeta';
+const feeDate = (a, m) => `${m}-${String(Math.min(Number(a.fee.day), daysInMonth(m))).padStart(2, '0')}`;
+const feeTxOf = (a, m) => S.transactions.find((t) => t.feeAcc === a.id && t.feeMonth === m);
+const feeMin = (a) => Math.max(Number(a.fee.minBal) || 0, Number(a.fee.amount) || 0);
+// Meses que ya vencieron y todavía no se debitaron (ni se saltearon)
+function feePending(a, upTo = todayISO()) {
+  if (!hasFee(a)) return [];
+  const out = [];
+  for (let m = a.fee.from || currentMonth(); m <= upTo.slice(0, 7); m = addMonths(m, 1)) {
+    if (feeDate(a, m) > upTo || feeTxOf(a, m) || (a.fee.skip || []).includes(m)) continue;
+    out.push(m);
+  }
+  return out;
+}
+// Debita lo que corresponda (sólo si hay saldo). Devuelve qué se debitó
+function processAccountFees() {
+  const today = todayISO(), done = [];
+  for (const a of S.accounts) {
+    if (!hasFee(a)) continue;
+    for (const m of feePending(a, today)) {
+      // No alcanza el saldo: queda pendiente (y los meses más nuevos también, para respetar el orden)
+      if (a.type !== 'credito' && (Number(a.balance) || 0) < feeMin(a) - 1e-9) break;
+      const id = `fee_${a.id}_${m}`;
+      if (S.transactions.some((t) => t.id === id)) continue;
+      // Queda DESPUÉS de lo último de esa cuenta en el día (ej. el ingreso que hizo que alcance): así el saldo de cada movimiento nunca se ve negativo
+      const mine = S.transactions.filter((t) => (t.accountId === a.id || t.toAccountId === a.id) && t.date === today);
+      const time = [nowTime(), ...mine.map((t) => t.time || '')].sort().pop();
+      const created = new Date(Math.max(Date.now(), ...mine.map((t) => Date.parse(t.created) || 0)) + 1).toISOString();
+      const tx = { id, created, type: 'gasto', date: today, time, accountId: a.id, amount: Number(a.fee.amount),
+        category: 'Servicios', note: `${feeName(a)} (${monthLabel(m, 'long')})`, feeAcc: a.id, feeMonth: m, ...(m !== today.slice(0, 7) ? { forMonth: m } : {}) };
+      S.transactions.push(tx);
+      applyTx(tx, 1);
+      done.push(tx.note);
+    }
+  }
+  return done;
+}
+// En la tarjeta (Cuentas): cuánto y cuándo, o qué quedó pendiente por falta de saldo
+function feeLineHTML(a) {
+  if (!hasFee(a)) return '';
+  const pend = feePending(a);
+  if (!pend.length) return `<div class="muted small">${esc(feeName(a))} ${fmtIn(a.fee.amount, a.currency)} · se debita el día ${a.fee.day}${a.type === 'credito' ? '' : ' si hay saldo'}</div>`;
+  return `<div class="small warn-text">${esc(feeName(a))} de ${pend.map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')} pendiente: se debita cuando tengas ${fmtIn(feeMin(a), a.currency)}</div>`;
+}
+// Aviso en Inicio: 2 meses o más sin poder debitarse (muchos bancos dan de baja el seguro)
+function feeWarnHTML() {
+  return S.accounts.filter((a) => feePending(a).length >= 2).map((a) => `<div class="banner">El ${esc(feeName(a).toLowerCase())} de <b>${esc(a.name)}</b> lleva ${feePending(a).length} meses sin poder debitarse por falta de saldo. Muchos bancos lo dan de baja: cargá saldo en la cuenta.</div>`).join('');
+}
+
 const OPTIONAL_CATS = new Set(['Gimnasio / deporte', 'Suscripciones', 'Ocio']);
 const isOptional = (r) => r.type === 'gasto' && (r.optional ?? OPTIONAL_CATS.has(r.category));
 
@@ -1454,6 +1520,9 @@ function registerRecurring(r, { date, time, amount, accountId, forMonth } = {}) 
 
 // Registra los fijos con día que ya vencieron (desde el mes en que los creaste)
 function processRecurring() {
+  // (al abrir la app: el seguro o cargo mensual de las cuentas que ya venció)
+  const fees = processAccountFees();
+  if (fees.length) setTimeout(() => toast(`Se debitó: ${fees.join(', ')}.`, 4500), 900);
   const today = todayISO(), cur = currentMonth();
   const done = [];
   for (const r of S.recurring) {
@@ -1757,10 +1826,10 @@ function payRecurringForm(r, month = null) {
 // ej. una matrícula o un trámite: se descuenta de "Hoy podés gastar" el mes en que cae.
 // Queda pagado cuando hay un movimiento con su scheduledId (así funciona igual al sincronizar o al borrar el movimiento)
 const schedTx = (s) => S.transactions.find((t) => t.scheduledId === s.id);
-const isFixedTx = (t) => !!(t.recurringId || t.scheduledId);
+const isFixedTx = (t) => !!(t.recurringId || t.scheduledId || t.feeMonth);
 // Tipo de gasto según de dónde viene (no son categorías aparte): fijo = pagado desde Fijos,
 // ocasional = pagado desde Programados, variable = todo lo demás (el día a día)
-const txKind = (t) => (t.type !== 'gasto' || nonFlow(t) ? null : t.recurringId ? 'fijo' : t.scheduledId ? 'ocasional' : 'variable');
+const txKind = (t) => (t.type !== 'gasto' || nonFlow(t) ? null : t.recurringId || t.feeMonth ? 'fijo' : t.scheduledId ? 'ocasional' : 'variable');
 const KINDS = [
   ['fijo', 'Fijos', 'se repiten: alquiler, servicios, cuotas', 1],
   ['variable', 'Variables', 'el día a día: comida, transporte, compras', 2],
@@ -2392,6 +2461,17 @@ function payablesFor(m = currentMonth()) {
     const due = Number(a.dueDay) ? nextMonthlyDate(Number(a.dueDay), from) : null;
     if (due && !due.startsWith(m)) continue; // (vence el mes que viene)
     out.push({ key: `c|${a.id}`, name: `Tarjeta ${a.name}`, kind: 'Tarjeta', usd: toUSD(a.balance, a.currency), amount: Number(a.balance), currency: a.currency, due, state: 'pend', act: ['payCard', a.id] });
+  }
+  // Seguro o cargo mensual de tus cuentas: se debita solo (y sólo si hay saldo)
+  for (const a of S.accounts) {
+    if (!hasFee(a) || (a.fee.from || '') > m) continue;
+    const name = `${feeName(a)} (${a.name})`, usd = toUSD(a.fee.amount, a.currency), amount = Number(a.fee.amount);
+    if (isCur) for (const pm of feePending(a, today).filter((x) => x < m)) out.push({ key: `fee|${a.id}|${pm}`, name: `${name} de ${monthLabel(pm, 'long')}`, kind: 'Cargo de cuenta', usd, amount, currency: a.currency, due: feeDate(a, pm), state: 'late', auto: true, meta: 'se debita cuando haya saldo' });
+    if ((a.fee.skip || []).includes(m)) continue;
+    const t = feeTxOf(a, m), due = feeDate(a, m);
+    if (t) out.push({ key: `fee|${a.id}|${m}`, name, kind: 'Cargo de cuenta', usd: txUSD(t), amount: t.amount, currency: a.currency, due, state: 'paid', paidDate: t.date });
+    else out.push({ key: `fee|${a.id}|${m}`, name, kind: 'Cargo de cuenta', usd, amount, currency: a.currency, due, state: due < today ? 'late' : 'pend', auto: true,
+      meta: due < today && a.type !== 'credito' ? 'se debita cuando haya saldo' : `se debita solo el ${fmtDate(due).slice(0, 5)}` });
   }
   const order = { late: 0, pend: 1, next: 2, paid: 3 };
   return out.sort((a, b) => order[a.state] - order[b.state] || (a.state === 'paid' ? (b.paidDate || '').localeCompare(a.paidDate || '') : (a.due || '9999').localeCompare(b.due || '9999')));
@@ -3235,14 +3315,15 @@ function goalCurrent(g) {
   return a ? toUSD(a.balance, a.currency) : t.liquid; // (si borraste esa cuenta, cuenta tu liquidez)
 }
 
-const isVariable = (t) => t.type === 'gasto' && !nonFlow(t) && !t.recurringId && !t.scheduledId;
+const isVariable = (t) => t.type === 'gasto' && !nonFlow(t) && !t.recurringId && !t.scheduledId && !t.feeMonth;
 
 // Números base del plan, todo en USD por mes
 function planNumbers() {
   // (para proyectar un mes normal se cuentan también los "a veces", salvo que los hayas apagado a mano)
   // (semanales y anuales: lo que son por mes en promedio)
   const recInc = S.recurring.filter((r) => repeats(r) && r.type === 'ingreso' && r.countInPlan !== false).reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
-  const recOut = S.recurring.filter((r) => repeats(r) && r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
+  const recOut = S.recurring.filter((r) => repeats(r) && r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0)
+    + S.accounts.filter(hasFee).reduce((s, a) => s + toUSD(a.fee.amount, a.currency), 0); // (seguro o cargo mensual de las cuentas)
   const interest = monthlyInterestUSD();
   // Gasto variable promedio de los 3 meses anteriores con datos (o lo que va de este mes si recién empezás)
   const prev = [1, 2, 3].map((k) => addMonths(currentMonth(), -k));
@@ -6497,7 +6578,7 @@ function spendPlan() {
     : weekDates(r, month).filter((d) => d >= today && d >= (r.startDate || '') && !weekTx(r, d) && !skipped(r, d)).length * (Number(r.amount) || 0));
   // Detalle de cada parte (para "¿Cómo se calcula?"): los totales salen de sumar estas mismas listas
   // state: 'ok' = ya entró / ya pagado · 'pend' = falta · 'late' = venció sin pagar · 'skip' = no se cuenta (no suma)
-  const items = { income: [], fixed: [], sched: [], loans: [], funds: [] };
+  const items = { income: [], fixed: [], sched: [], loans: [], funds: [], fees: [] };
   const ruleName = (id) => S.recurring.find((r) => r.id === id)?.name;
   const weeksLeft = (r) => (freqOf(r) === 'semanal' ? Math.round(leftOf(r) / (Number(r.amount) || 1)) : 0);
   // Lo que ya pasó en el mes (los fijos semanales se juntan: "Cuota ×2")
@@ -6575,6 +6656,15 @@ function spendPlan() {
   const income = total(items.income);
   // (los intereses de una cuenta remunerada no se suman: quedan adentro como ahorro, no son plata para gastar)
   items.fixed.push(...pausedItems('gasto'));
+  // Cargos de tus cuentas (seguro de la tarjeta…): el de este mes (debitado o no) y los de meses anteriores que no se pudieron debitar
+  for (const a of S.accounts) {
+    if (!hasFee(a) || (a.fee.from || '') > month) continue;
+    const name = `${feeName(a)} · ${a.name}`, usd = toUSD(a.fee.amount, a.currency), paid = feeTxOf(a, month);
+    for (const m of feePending(a, today).filter((x) => x < month)) items.fees.push({ name: `${name} (de ${monthLabel(m, 'long')})`, usd, state: 'late', date: feeDate(a, m), noFunds: true });
+    if (paid) items.fees.push({ name, usd: txUSD(paid), state: 'ok', date: paid.date });
+    else if (!(a.fee.skip || []).includes(month)) { const d = feeDate(a, month); items.fees.push({ name, usd, state: d < today ? 'late' : 'pend', date: d, noFunds: d < today && a.type !== 'credito' }); }
+  }
+  const fees = total(items.fees);
   // (cada fijo, obligatorio u opcional: para "¿Cómo se calcula?")
   for (const x of items.fixed) { const r = x.rid && S.recurring.find((y) => y.id === x.rid); x.opt = !!r && isOptional(r); }
   const pausedFree = items.fixed.filter((x) => x.paused).reduce((s, x) => s + x.usd, 0);
@@ -6586,7 +6676,7 @@ function spendPlan() {
   const goals = S.goals.map((g) => ({ g, need: goalMath(g, P).needed })).filter((x) => x.need != null).map((x) => ({ name: x.g.name, need: Math.max(0, x.need) }));
   const rate = Number(S.settings.saveRate ?? 10);
   const save = goals.length ? goals.reduce((s, x) => s + x.need, 0) : Math.max(0, income * rate / 100);
-  const budget = income - fixed - funds - sched - loanDue - save;
+  const budget = income - fixed - fees - funds - sched - loanDue - save;
   const spentBefore = sum(txs.filter((t) => isVariable(t) && t.date < today));
   const spentToday = sum(txs.filter((t) => isVariable(t) && t.date === today));
   const daysLeft = daysInMonth(month) - new Date().getDate() + 1;
@@ -6594,10 +6684,10 @@ function spendPlan() {
   const spent = spentBefore + spentToday;
   // monthLeft < 0 = ya gastaste más de lo que tenías para todo el mes
   // Separado para pagos que todavía no hiciste (fijos, facturas, programados y cuotas): ya está descontado de lo que podés gastar
-  const reserved = [...items.fixed, ...items.funds, ...items.sched, ...items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
+  const reserved = [...items.fixed, ...items.fees, ...items.funds, ...items.sched, ...items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
   // Lo que se aparta este mes para gastos anuales que vencen más adelante
   const fundSaving = items.funds.filter((x) => x.state === 'fund').reduce((s, x) => s + x.usd, 0);
-  return { income, fixed, funds, fundSaving, pausedFree, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
+  return { income, fixed, fees, funds, fundSaving, pausedFree, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
 }
 
 /* ---------------- "Acumulado sin gastar" ----------------
@@ -6789,7 +6879,7 @@ function spendInfo() {
   const detRow = (label, usd, list, kind = 'gasto') => {
     if (!list.length) return row(label, L(usd));
     const st = (x) => x.state === 'ok' ? `<small class="up">✓ ${kind === 'ingreso' ? 'entró' : 'pagado'}${x.n > 1 ? ` ×${x.n}` : ''}${x.date ? ` el ${fmtDate(x.date).slice(0, 5)}` : ''}</small>`
-      : x.state === 'late' ? `<small class="warn-text">venció el ${fmtDate(x.date).slice(0, 5)}, sin pagar</small>`
+      : x.state === 'late' ? `<small class="warn-text">${x.noFunds ? 'pendiente: se debita cuando haya saldo' : `venció el ${fmtDate(x.date).slice(0, 5)}, sin pagar`}</small>`
       : x.state === 'skip' ? `<small class="muted">${x.paused ? 'pausado: no se cuenta este mes' : 'no se cuenta hasta que entre'}</small>`
       : x.state === 'fund' ? `<small class="muted">apartado este mes · llevás ${L(x.saved)} de ${L(x.target)}</small>`
       : `<small class="muted">${x.weeks ? `falta${x.weeks > 1 ? 'n' : ''} ${x.weeks} ${x.weeks > 1 ? 'veces' : 'vez'}` : x.date ? `vence el ${fmtDate(x.date).slice(0, 5)}` : kind === 'ingreso' ? 'falta que entre' : 'falta pagar'}</small>`;
@@ -6818,6 +6908,7 @@ function spendInfo() {
         ${p.sched > 0 ? detRow('− Programados', p.sched, p.items.sched) : ''}
         ${laterSchedHTML(L)}
         ${p.loanDue > 0 ? detRow('− Cuotas de préstamos', p.loanDue, p.items.loans) : ''}
+        ${p.fees > 0 ? detRow('− Cargos de tus cuentas', p.fees, p.items.fees) : ''}
         ${p.funds > 0 ? detRow('− Apartados para gastos anuales', p.funds, p.items.funds) : ''}
         ${p.goals.length ? p.goals.map((x) => row(`− Ahorro para "${esc(x.name)}"`, L(x.need))).join('') : row(`− Ahorro (${p.rate}%)`, L(p.save))}
         ${row('= Para gastos variables este mes', L(p.budget), 'total')}
@@ -8094,6 +8185,14 @@ function accountForm(a) {
         hint: S.settings.blendApy != null ? `Blend paga hoy ${fmtNum(S.settings.blendApy, 2)}%. Con tu dato calculo la diferencia y sigo la tasa sola.` : 'Tocá Actualizar para traer la tasa de Blend.',
         showIf: (v) => v.type !== 'credito' && v.apySource === 'blend' },
       { name: 'apyAccrue', label: 'Sumar los intereses al saldo cada día', type: 'checkbox', value: a.apyAccrue, full: true, showIf: (v) => v.type !== 'credito' && v.apySource !== 'none' },
+      // Seguro o cargo mensual (se debita solo, sólo si hay saldo)
+      { name: 'feeOn', label: 'Tiene seguro o cargo mensual', type: 'checkbox', value: hasFee(a), full: true, showIf: (v) => v.type !== 'efectivo',
+        hint: 'Se debita solo en su día y sólo si hay saldo; si no, cuando vuelva a haber.' },
+      { name: 'feeName', label: 'Nombre del cargo', value: a.fee?.name || '', placeholder: 'Seguro de la tarjeta', full: true, showIf: (v) => v.feeOn && v.type !== 'efectivo' },
+      { name: 'feeAmount', label: 'Monto por mes', type: 'number', value: a.fee?.amount || '', showIf: (v) => v.feeOn && v.type !== 'efectivo' },
+      { name: 'feeDay', label: 'Día de débito', value: a.fee?.day || '', placeholder: 'ej. 5', showIf: (v) => v.feeOn && v.type !== 'efectivo' },
+      { name: 'feeMin', label: 'Saldo mínimo para debitar', type: 'number', value: a.fee?.minBal || '', blankZero: true, placeholder: 'Igual al monto', full: true,
+        showIf: (v) => v.feeOn && v.type !== 'efectivo' && v.type !== 'credito', hint: 'Sólo si tu banco pide más saldo que el monto.' },
       { name: 'notes', label: 'Notas', value: a.notes, full: true, placeholder: 'Opcional' },
     ],
     onSubmit: (v) => {
@@ -8109,7 +8208,15 @@ function accountForm(a) {
         apy = Number(v.apyShown) || effectiveApy(a) || 0;
         if (S.settings.blendApy != null && v.apyShown > 0) apyOffset = round2(S.settings.blendApy - v.apyShown);
       }
+      // Seguro o cargo mensual: empieza este mes (o el que viene, si su día ya pasó)
+      const feeOn = v.feeOn && v.type !== 'efectivo';
+      const fDay = Number(v.feeDay);
+      if (feeOn && !(v.feeAmount > 0)) return 'Escribí el monto del seguro o cargo mensual.';
+      if (feeOn && !(Number.isInteger(fDay) && fDay >= 1 && fDay <= 31)) return 'El día de débito tiene que ser un número del 1 al 31.';
+      const fee = feeOn ? { name: (v.feeName || '').trim() || 'Seguro de la tarjeta', amount: v.feeAmount, day: fDay, ...(v.feeMin > 0 && v.type !== 'credito' ? { minBal: v.feeMin } : {}),
+        from: a.fee?.from || (fDay < new Date().getDate() ? addMonths(currentMonth(), 1) : currentMonth()), skip: a.fee?.skip || [] } : undefined;
       const changes = {
+        fee,
         type: v.type, name: v.name, institution: v.institution, currency: v.currency,
         balance: (v.type === 'credito' ? v.debt : v.balance) || 0,
         last4: isCard(v) ? v.last4 : '', creditLimit: v.type === 'credito' ? (v.creditLimit || 0) : 0,
@@ -8753,7 +8860,9 @@ const ACTIONS = {
     const loose = t.investment && !h;
     if (await confirmDlg('Eliminar movimiento', `Se va a revertir su efecto en el saldo de la cuenta${h ? ` y en tu cantidad de ${esc(h.symbol)}` : ''}.${loose ? ' La cantidad de tus inversiones no cambia (corregila en Inversiones si hace falta).' : ''}`)) {
       if (h) { const err = undoTrade(h, t.tradeId); if (err) return toast(err, 5000); }
-      // Un fijo borrado no se vuelve a registrar solo ese mes
+      // Un fijo borrado no se vuelve a registrar solo ese mes (lo mismo el seguro de una cuenta)
+      const fa = t.feeAcc && S.accounts.find((x) => x.id === t.feeAcc);
+      if (fa?.fee) fa.fee.skip = [...new Set([...(fa.fee.skip || []), t.feeMonth])];
       const r = t.recurringId && S.recurring.find((x) => x.id === t.recurringId);
       if (r && autoReg(r)) r.skip = [...new Set([...(r.skip || []), freqOf(r) === 'semanal' ? t.date : t.date.slice(0, 7)])];
       applyTx(t, -1); S.transactions = S.transactions.filter((x) => x !== t); tombstone(t.id); snapshot(); save(); render();

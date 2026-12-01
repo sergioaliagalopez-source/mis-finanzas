@@ -742,6 +742,95 @@
     eq([f.find((x) => x.rid === r.id)?.opt, f.find((x) => x.rid === alq.id)?.opt], [true, false], 'Separados en "¿Cómo se calcula?"');
   });
 
+  /* ---------------- Seguro o cargo mensual de una cuenta ---------------- */
+  const G17 = 'Seguro de la tarjeta';
+  // Tarjeta de débito con seguro de Bs 25 el día 5, desde diciembre
+  function debito(saldo, extra = {}) {
+    fresh();
+    const a = acc('td', 'Tarjeta débito', 'BOB', saldo, 'debito');
+    a.fee = { name: 'Seguro de la tarjeta', amount: 25, day: 5, from: '2026-12', skip: [], ...extra };
+    S.accounts.push(a);
+    return a;
+  }
+  caso(G17, 'Con saldo: se debita en su día', () => {
+    setNow('2026-12-05T12:00:00');
+    const a = debito(100);
+    eq(processAccountFees().length, 1, 'Un débito');
+    const t = feeTxOf(a, '2026-12');
+    eq([t.amount, t.date, t.category, t.forMonth ?? null], [25, '2026-12-05', 'Servicios', null], 'Movimiento');
+    eq(a.balance, 75, 'Saldo');
+    eq(processAccountFees().length, 0, 'No se debita dos veces');
+  });
+  caso(G17, 'Sin saldo: no se debita y la tarjeta nunca queda en negativo', () => {
+    setNow('2026-12-06T12:00:00');
+    const a = debito(10);
+    eq(processAccountFees().length, 0, 'Nada debitado');
+    eq(a.balance, 10, 'Saldo intacto');
+    eq(feePending(a), ['2026-12'], 'Queda pendiente');
+  });
+  caso(G17, 'Cuando vuelve a haber saldo, se debita lo pendiente (del mes más viejo)', () => {
+    setNow('2027-01-10T12:00:00');
+    const a = debito(30, { from: '2026-12' });
+    eq(feePending(a), ['2026-12', '2027-01'], 'Dos meses pendientes');
+    processAccountFees();
+    eq(a.balance, 5, 'Alcanzó para uno');
+    eq([feeTxOf(a, '2026-12')?.forMonth, feeTxOf(a, '2027-01') ?? null], ['2026-12', null], 'Se debitó diciembre (cuenta para diciembre); enero sigue pendiente');
+    a.balance += 100;
+    processAccountFees();
+    eq(a.balance, 80, 'Y después enero');
+  });
+  caso(G17, 'El débito queda después del ingreso que lo hizo posible (el saldo nunca se ve negativo)', () => {
+    setNow('2026-12-06T12:00:00');
+    const a = debito(10);
+    const t = tx({ type: 'ingreso', date: '2026-12-06', time: '12:00', created: new Date().toISOString(), accountId: 'td', amount: 100, category: 'Otros ingresos' });
+    applyTx(t, 1);
+    processAccountFees();
+    const rb = runningBalances('td'), f = feeTxOf(a, '2026-12');
+    eq([rb.map.get(t.id), rb.map.get(f.id)], [110, 85], 'Primero entra, después se debita');
+  });
+  caso(G17, 'Saldo mínimo para debitar', () => {
+    setNow('2026-12-05T12:00:00');
+    const a = debito(80, { minBal: 100 });
+    eq(processAccountFees().length, 0, 'Con 80 no alcanza el mínimo de 100');
+    a.balance = 100;
+    eq(processAccountFees().length, 1, 'Con 100 sí');
+  });
+  caso(G17, 'Tarjeta de crédito: suma a la deuda en su día', () => {
+    setNow('2026-12-05T12:00:00');
+    fresh();
+    const c = acc('tc', 'Tarjeta crédito', 'BOB', 0, 'credito');
+    c.fee = { name: 'Seguro', amount: 30, day: 5, from: '2026-12', skip: [] };
+    S.accounts.push(c);
+    processAccountFees();
+    eq(c.balance, 30, 'Deuda');
+  });
+  caso(G17, 'Se separa de "Hoy podés gastar" (y no es gasto del día a día)', () => {
+    setNow('2026-12-02T12:00:00');
+    const a = debito(100);
+    const p = spendPlan();
+    eq(p.fees, usd(25), 'Cargos de tus cuentas');
+    eq(p.reserved, usd(25), 'Separado (todavía no se debitó)');
+    setNow('2026-12-05T12:00:00');
+    processAccountFees();
+    const t = feeTxOf(a, '2026-12');
+    eq([isVariable(t), txKind(t), spendPlan().spent, spendPlan().fees], [false, 'fijo', 0, usd(25)], 'Debitado: no es variable y sigue contado una sola vez');
+  });
+  caso(G17, 'Pendiente de un mes anterior: sigue separado y en Pagos', () => {
+    setNow('2027-01-03T12:00:00');
+    const a = debito(0);
+    eq(spendPlan().items.fees.map((x) => [x.state, !!x.noFunds]), [['late', true], ['pend', false]], 'Diciembre pendiente y enero por venir');
+    eq(payablesFor('2027-01').filter((x) => x.kind === 'Cargo de cuenta').map((x) => x.state), ['late', 'pend'], 'En Pagos');
+    yes(a, '');
+  });
+  caso(G17, 'Si borrás el débito, ese mes no se vuelve a debitar solo', () => {
+    setNow('2026-12-05T12:00:00');
+    const a = debito(100);
+    processAccountFees();
+    const t = feeTxOf(a, '2026-12');
+    applyTx(t, -1); S.transactions = S.transactions.filter((x) => x !== t); a.fee.skip.push('2026-12');
+    eq(processAccountFees().length, 0, 'No se recrea');
+  });
+
   /* ---------------- Saldo después de cada movimiento ---------------- */
   const G16 = 'Saldo después de cada movimiento';
   caso(G16, 'Como en el extracto del banco: del saldo de hoy hacia atrás', () => {
