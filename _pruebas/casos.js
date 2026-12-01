@@ -831,6 +831,87 @@
     eq(processAccountFees().length, 0, 'No se recrea');
   });
 
+  /* ---------------- Modo viaje ---------------- */
+  const G18 = 'Modo viaje';
+  function viaje(extra = {}) {
+    base();
+    const tr = { id: 'v1', name: 'Vacaciones', from: '2026-12-21', to: '2027-02-03', budget: 7000, currency: 'BOB', separate: true, ...extra };
+    S.trips = [tr];
+    return tr;
+  }
+  caso(G18, 'Los gastos dentro de las fechas son del viaje (sin marcarlos)', () => {
+    const tr = viaje();
+    const a = tx({ type: 'gasto', date: '2026-12-22', amount: 300, category: 'Comida y salidas' });
+    const b = tx({ type: 'gasto', date: '2026-12-20', amount: 50, category: 'Comida y salidas' });
+    const f = tx({ type: 'gasto', date: '2026-12-22', amount: 3000, category: 'Vivienda / alquiler', recurringId: 'r2' });
+    eq([tripOf(a)?.id, tripOf(b), tripOf(f)], ['v1', null, null], 'Por fecha; los fijos no');
+    a.trip = false;
+    eq(tripOf(a), null, 'Sacado a mano');
+    yes(tr, '');
+  });
+  caso(G18, 'No cuenta en "Hoy podés gastar" y tiene su propio "por día"', () => {
+    setNow('2026-12-23T12:00:00');
+    const tr = viaje();
+    tx({ type: 'gasto', date: '2026-12-22', amount: 300, category: 'Comida y salidas' });
+    tx({ type: 'gasto', date: '2026-12-23', amount: 100, category: 'Transporte' });
+    eq(spendPlan().spent, 0, 'Fuera de Hoy podés gastar');
+    const s = tripStats(tr);
+    eq([s.days, s.dayN, s.left], [45, 3, 43], 'Días');
+    eq(s.usd, usd(400), 'Gastado');
+    eq(s.perDay, (usd(7000) - usd(300)) / 43, 'Por día (sin contar lo de hoy)');
+    eq(s.todayLeft, (usd(7000) - usd(300)) / 43 - usd(100), 'Hoy podés gastar en el viaje');
+    eq(monthStats('2026-12').expense, usd(400), 'Igual es gasto tuyo (baja el ahorro)');
+  });
+  caso(G18, 'Sin "separado", sí cuenta en "Hoy podés gastar"', () => {
+    setNow('2026-12-23T12:00:00');
+    viaje({ separate: false });
+    tx({ type: 'gasto', date: '2026-12-22', amount: 300, category: 'Comida y salidas' });
+    eq(spendPlan().spent, usd(300), 'Cuenta');
+  });
+
+  /* ---------------- Reglas de categorías ---------------- */
+  const G19 = 'Reglas de categorías';
+  caso(G19, 'Una regla elige la categoría por una palabra del detalle', () => {
+    fresh();
+    S.catRules = { list: [{ id: 'x', text: 'pádel', type: 'gasto', category: 'Ocio' }], u: 'x' };
+    eq(ruleCategory('gasto', 'Torneo de Pádel')?.category, 'Ocio', 'Con tilde y mayúsculas');
+    eq(ruleCategory('gasto', 'padelería')?.category ?? null, null, 'Palabra entera, no parte');
+    eq(ruleCategory('ingreso', 'pádel') ?? null, null, 'Sólo para su tipo');
+  });
+  caso(G19, 'Aprende de cómo registrás (2 veces o más, 70% igual)', () => {
+    fresh();
+    tx({ type: 'gasto', date: '2026-11-01', amount: 14, category: 'Comida y salidas', note: 'Salteña' });
+    eq(ruleCategory('gasto', 'salteña') ?? null, null, 'Con una sola vez no alcanza');
+    tx({ type: 'gasto', date: '2026-11-02', amount: 14, category: 'Comida y salidas', note: 'salteña 2' });
+    eq(ruleCategory('gasto', 'Salteña')?.category, 'Comida y salidas', 'Aprendida');
+    tx({ type: 'gasto', date: '2026-11-03', amount: 14, category: 'Compras', note: 'Salteña' });
+    tx({ type: 'gasto', date: '2026-11-04', amount: 14, category: 'Compras', note: 'Salteña' });
+    eq(ruleCategory('gasto', 'Salteña') ?? null, null, 'Mitad y mitad: no sugiere');
+  });
+
+  /* ---------------- Deshacer y saldo en todas las cuentas ---------------- */
+  const G20 = 'Deshacer y saldo por cuenta';
+  caso(G20, 'Deshacer saca lo agregado, también el seguro que se haya debitado', () => {
+    setNow('2026-12-06T12:00:00');
+    const a = debito(10);
+    const before = new Set(S.transactions.map((x) => x.id));
+    const t = tx({ type: 'ingreso', date: '2026-12-06', time: '12:00', created: new Date().toISOString(), accountId: 'td', amount: 100, category: 'Otros ingresos' });
+    applyTx(t, 1);
+    processAccountFees();
+    eq(a.balance, 85, 'Entró y se debitó el seguro');
+    undoToast('ok', before);
+    document.querySelector('.toast-btn')?.click();
+    eq([a.balance, S.transactions.length], [10, 0], 'Todo como estaba');
+    eq(feePending(a), ['2026-12'], 'El seguro vuelve a quedar pendiente');
+  });
+  caso(G20, 'Con todas las cuentas, cada movimiento tiene el saldo de su cuenta', () => {
+    fresh();
+    S.accounts[0].balance = 900; S.accounts[1].balance = 600;
+    const a = tx({ type: 'gasto', date: '2026-11-10', accountId: 'bs', amount: 100, category: 'Ocio' });
+    const b = tx({ type: 'gasto', date: '2026-11-11', accountId: 'ef', amount: 20, category: 'Ocio' });
+    eq([runningBalances(a.accountId).map.get(a.id), runningBalances(b.accountId).map.get(b.id)], [900, 600], 'Saldo de cada una');
+  });
+
   /* ---------------- Saldo después de cada movimiento ---------------- */
   const G16 = 'Saldo después de cada movimiento';
   caso(G16, 'Como en el extracto del banco: del saldo de hoy hacia atrás', () => {

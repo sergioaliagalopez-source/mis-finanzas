@@ -183,6 +183,7 @@ const MORE_GROUPS = [
     ['programados', 'Programados', 'calendar', 'Gastos de una sola vez, con fecha'],
     ['presupuesto', 'Presupuesto', 'pie', 'Topes de gasto por categoría'],
     ['metas', 'Metas', 'target', 'A qué querés llegar'],
+    ['viajes', 'Viajes', 'plane', 'Presupuesto de tus viajes'],
   ]],
   // (el 5.º dato es el nombre corto para la grilla del celular, cuando el nombre completo no entra)
   ['Tu plata', [
@@ -244,7 +245,7 @@ function migrate(s) {
   const d = defaultState();
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.settings.rates = { USD: 1, ...(s.settings.rates || {}) };
-  for (const k of ['accounts', 'holdings', 'transactions', 'history', 'recurring', 'scheduled', 'goals', 'loans', 'checkins', 'rateLog', 'deleted', 'customCats']) if (!Array.isArray(s[k])) s[k] = [];
+  for (const k of ['accounts', 'holdings', 'transactions', 'history', 'recurring', 'scheduled', 'goals', 'loans', 'checkins', 'rateLog', 'deleted', 'customCats', 'trips']) if (!Array.isArray(s[k])) s[k] = [];
   if (!s.budgets || typeof s.budgets !== 'object' || Array.isArray(s.budgets)) s.budgets = {};
   if (!s.dayBudgets || typeof s.dayBudgets !== 'object' || Array.isArray(s.dayBudgets)) s.dayBudgets = {};
   if (!s.priceLog || typeof s.priceLog !== 'object' || Array.isArray(s.priceLog)) s.priceLog = {};
@@ -277,7 +278,7 @@ function load() {
    Así, al unir dos dispositivos, gana la edición más nueva de cada cosa (antes siempre ganaba este dispositivo).
    Se detecta comparando con cómo estaba en el último guardado: no hace falta marcarlo en cada formulario.
    No cuentan los campos que cambian solos (saldo por los movimientos, precios, cantidades por las compras). */
-const STAMPED = ['accounts', 'holdings', 'recurring', 'scheduled', 'goals', 'loans', 'transactions', 'customCats'];
+const STAMPED = ['accounts', 'holdings', 'recurring', 'scheduled', 'goals', 'loans', 'transactions', 'customCats', 'trips'];
 const STAMP_SKIP = {
   accounts: ['balance', 'apyLastAccrual'],
   holdings: ['quantity', 'avgCost', 'freeQty', 'trades', 'price', 'change24h', 'priceUpdated', 'priceSource'],
@@ -940,6 +941,7 @@ function viewResumen() {
     ${quickActionsHTML()}
     ${favorites().length ? `<div class="favs-label">Rápidos: un toque y queda guardado</div>${favChipsHTML()}` : ''}
   </section>
+  ${tripBannerHTML()}
   ${spendCardHTML()}
   ${pendHTML}
   <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Últimos movimientos</h2><a href="#" data-action="go" data-id="movimientos" class="small">Ver todos</a></div>
@@ -971,6 +973,7 @@ function viewResumen() {
     ${favorites().length ? `<div class="favs-label">Rápidos: un toque y queda guardado</div>${favChipsHTML()}` : ''}
   </section>
 
+  ${tripBannerHTML()}
   ${spendCardHTML()}
   ${runwayHTML()}
 
@@ -1379,6 +1382,158 @@ function feeLineHTML(a) {
 // Aviso en Inicio: 2 meses o más sin poder debitarse (muchos bancos dan de baja el seguro)
 function feeWarnHTML() {
   return S.accounts.filter((a) => feePending(a).length >= 2).map((a) => `<div class="banner">El ${esc(feeName(a).toLowerCase())} de <b>${esc(a.name)}</b> lleva ${feePending(a).length} meses sin poder debitarse por falta de saldo. Muchos bancos lo dan de baja: cargá saldo en la cuenta.</div>`).join('');
+}
+
+/* ---------------- Modo viaje ----------------
+   S.trips = [{ id, name, from, to, budget, currency, separate }]. Los gastos del día a día con fecha dentro del viaje son
+   "del viaje" (sin marcarlos uno por uno; se puede sacar uno con t.trip = false). Con separate (por defecto), no cuentan en
+   "Hoy podés gastar": salen del presupuesto del viaje. Siguen siendo gastos tuyos (bajan tu ahorro y tu saldo). */
+const tripById = (id) => (S.trips || []).find((x) => x.id === id);
+const tripFor = (date) => (S.trips || []).find((x) => date && date >= x.from && date <= x.to) || null;
+function tripOf(t) {
+  if (!(S.trips || []).length || t.type !== 'gasto' || t.trip === false || t.recurringId || t.scheduledId || t.feeMonth || t.investment || t.loan || t.balFix || t.familyPaid || isInvIncome(t)) return null;
+  return (t.trip && tripById(t.trip)) || tripFor(t.date);
+}
+const tripSeparate = (t) => { const tr = tripOf(t); return !!tr && tr.separate !== false; };
+function tripStats(tr) {
+  const cur = tr.currency || S.settings.localCurrency, today = todayISO();
+  const list = S.transactions.filter((t) => tripOf(t)?.id === tr.id);
+  const usd = list.reduce((s, t) => s + txUSD(t), 0), todayUSD = list.filter((t) => t.date === today).reduce((s, t) => s + txUSD(t), 0);
+  const days = Math.round((Date.parse(tr.to) - Date.parse(tr.from)) / 864e5) + 1;
+  const dayN = today < tr.from ? 0 : today > tr.to ? days : Math.round((Date.parse(today) - Date.parse(tr.from)) / 864e5) + 1;
+  const left = today > tr.to ? 0 : today < tr.from ? days : days - dayN + 1; // (incluye hoy)
+  const budgetUSD = tr.budget > 0 ? toUSD(tr.budget, cur) : null;
+  const perDay = budgetUSD != null && left > 0 ? (budgetUSD - (usd - todayUSD)) / left : null;
+  const byCat = {};
+  for (const t of list) byCat[t.category || 'Otros gastos'] = (byCat[t.category || 'Otros gastos'] || 0) + txUSD(t);
+  return { cur, list, usd, todayUSD, days, dayN, left, budgetUSD, perDay, todayLeft: perDay != null && dayN > 0 ? perDay - todayUSD : perDay,
+    byCat: Object.entries(byCat).sort((a, b) => b[1] - a[1]), status: today < tr.from ? 'next' : today > tr.to ? 'done' : 'now' };
+}
+function tripCardHTML(tr, compact = false) {
+  const s = tripStats(tr), L = (usd) => fmtIn(fromUSD(usd, s.cur), s.cur);
+  const when = s.status === 'now' ? `Día ${s.dayN} de ${s.days}` : s.status === 'next' ? `Empieza en ${Math.round((Date.parse(tr.from) - Date.parse(todayISO())) / 864e5)} días` : 'Terminó';
+  const pct = s.budgetUSD ? Math.min(100, (s.usd / s.budgetUSD) * 100) : 0, over = s.budgetUSD != null && s.usd > s.budgetUSD;
+  return `<section class="card trip-card">
+    <div class="card-head" style="margin-bottom:6px"><h2>${icon('plane', 18)} ${esc(tr.name)}</h2>${compact ? `<a href="#" class="small" data-action="go" data-id="viajes">Ver</a>` : `<button class="btn sm ghost icon-only" data-action="tripEdit" data-id="${tr.id}" aria-label="Editar">${icon('settings', 16)}</button>`}</div>
+    <div class="muted small">${fmtDate(tr.from).slice(0, 5)} → ${fmtDate(tr.to).slice(0, 5)} · ${s.days} días · ${when}</div>
+    ${s.budgetUSD != null ? `<div class="meter" style="margin-top:10px"><div class="${over ? 'critical' : pct > 85 ? 'warning' : 'good'}" style="width:${pct}%"></div></div>
+      <div class="trip-nums"><span>Gastado <b class="money">${L(s.usd)}</b> de ${L(s.budgetUSD)}</span>${s.status !== 'done' && s.todayLeft != null ? `<span>${s.status === 'now' ? 'Hoy podés gastar' : 'Por día'} <b class="money ${s.todayLeft < 0 ? 'down' : ''}">${L(Math.max(s.status === 'now' ? -Infinity : 0, s.status === 'now' ? s.todayLeft : s.perDay))}</b></span>` : ''}</div>`
+      : `<div class="trip-nums"><span>Gastado <b class="money">${L(s.usd)}</b></span><span class="muted">sin presupuesto</span></div>`}
+    ${!compact && s.byCat.length ? `<div class="calc" style="margin-top:8px">${s.byCat.slice(0, 4).map(([c, v]) => `<div class="calc-row"><span>${esc(c)}</span><b class="money">${L(v)}</b></div>`).join('')}</div>` : ''}
+    ${!compact && s.list.length ? `<button class="link-btn" style="margin-top:8px" data-action="tripMovs" data-id="${tr.id}">Ver los ${s.list.length} movimientos</button>` : ''}
+    ${!compact && tr.separate !== false ? '<div class="small muted" style="margin-top:6px">No cuenta en "Hoy podés gastar": sale de este presupuesto.</div>' : ''}
+  </section>`;
+}
+// En Inicio: el viaje en curso, o el que empieza en los próximos 14 días
+function tripBannerHTML() {
+  const today = todayISO(), soon = isoOf(Date.now() + 14 * 864e5);
+  const tr = (S.trips || []).find((x) => x.from <= today && x.to >= today) || (S.trips || []).filter((x) => x.from > today && x.from <= soon).sort((a, b) => a.from.localeCompare(b.from))[0];
+  return tr ? tripCardHTML(tr, true) : '';
+}
+function viewViajes() {
+  const list = [...(S.trips || [])].sort((a, b) => (a.to < todayISO()) - (b.to < todayISO()) || a.from.localeCompare(b.from));
+  return `<div class="toolbar"><span class="muted small" style="flex:1">Lo que gastás en un viaje, con su presupuesto y su "por día".</span><button class="btn sm primary" data-action="tripAdd">+ Viaje</button></div>
+    ${list.map((tr) => tripCardHTML(tr)).join('') || `<section class="card"><div class="empty">Cargá un viaje con sus fechas y su presupuesto: todo lo que gastes esos días se suma solo al viaje y no te descalabra el mes.</div></section>`}`;
+}
+function tripForm(tr = null) {
+  const isNew = !tr;
+  const t0 = tr || { name: '', from: '', to: '', budget: '', currency: S.settings.localCurrency, separate: true };
+  openForm({
+    title: isNew ? 'Nuevo viaje' : t0.name,
+    fields: [
+      { name: 'name', label: 'Nombre', value: t0.name, required: true, placeholder: 'Ej.: Vacaciones de verano', full: true },
+      { name: 'from', label: 'Desde', type: 'date', value: t0.from, required: true },
+      { name: 'to', label: 'Hasta', type: 'date', value: t0.to, required: true },
+      { name: 'budget', label: 'Presupuesto', type: 'number', value: t0.budget || '', blankZero: true, placeholder: 'Opcional' },
+      { name: 'currency', label: 'Moneda', type: 'select', value: t0.currency, options: CURRENCIES.map(([c, n]) => [c, `${curLabel(c)} — ${n}`]) },
+      { name: 'separate', label: 'Que no cuente en "Hoy podés gastar"', type: 'checkbox', value: t0.separate !== false, full: true, hint: 'Los gastos del viaje salen de su propio presupuesto.' },
+      ...(isNew ? [] : [{ name: 'remove', label: 'Eliminar el viaje (los movimientos quedan)', type: 'checkbox', full: true }]),
+    ],
+    submitLabel: isNew ? 'Crear viaje' : 'Guardar',
+    onSubmit: (v) => {
+      if (v.remove) { S.trips = S.trips.filter((x) => x !== tr); tombstone(tr.id); for (const t of S.transactions) if (t.trip === tr.id) delete t.trip; save(); render(); return; }
+      if (!v.from || !v.to) return 'Elegí desde y hasta cuándo.';
+      if (v.to < v.from) return '"Hasta" tiene que ser igual o después de "Desde".';
+      const clash = (S.trips || []).find((x) => x !== tr && !(v.to < x.from || v.from > x.to));
+      if (clash) return `Se superpone con "${clash.name}": cambiá las fechas.`;
+      const next = { name: v.name.trim() || 'Viaje', from: v.from, to: v.to, budget: v.budget > 0 ? v.budget : null, currency: v.currency, separate: !!v.separate };
+      if (isNew) (S.trips = S.trips || []).push({ id: uid(), ...next }); else Object.assign(tr, next);
+      save(); render();
+      toast(isNew ? `Viaje "${next.name}" creado ✓` : 'Viaje guardado ✓');
+    },
+  });
+}
+
+/* ---------------- Reglas de categorías ----------------
+   "Si el detalle dice X → categoría Y" (S.catRules = { list: [{ id, text, type, category }], u }), más lo que la app aprende de
+   cómo registrás: un detalle que pusiste 2 veces o más con la misma categoría (al menos 70% de las veces).
+   Se usan al dictar, al leer un comprobante y al escribir el detalle en el registro rápido. */
+const normNote = (s) => norm(String(s || '')).replace(/[0-9]+/g, ' ').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+function learnedCats(type) {
+  return memo(`learned|${type}`, () => {
+    const m = new Map();
+    for (const t of S.transactions) {
+      if (t.type !== type || nonFlow(t) || t.recurringId || t.feeMonth || !t.note || t.note === t.category || OTHER_CATS.has(t.category)) continue;
+      const k = normNote(t.note);
+      if (k.length < 3) continue;
+      // (sample: cómo lo escribiste, para mostrarlo con sus tildes)
+      const c = m.get(k) || { c: {}, sample: t.note.trim() };
+      c.c[t.category] = (c.c[t.category] || 0) + 1;
+      m.set(k, c);
+    }
+    return m;
+  });
+}
+function learnedBest(counts) {
+  const tot = Object.values(counts).reduce((s, x) => s + x, 0);
+  const [cat, k] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
+  return cat && k >= 2 && k / tot >= 0.7 ? { category: cat, n: k } : null;
+}
+function ruleCategory(type, text) {
+  const n = normNote(text);
+  if (n.length < 2) return null;
+  const cats = catsOf(type);
+  for (const r of S.catRules?.list || []) {
+    const rt = normNote(r.text);
+    if ((r.type || 'gasto') === type && rt && ` ${n} `.includes(` ${rt} `) && cats.includes(r.category)) return { category: r.category, by: 'regla' };
+  }
+  const L = learnedCats(type).get(n), best = L && learnedBest(L.c);
+  return best && cats.includes(best.category) ? { category: best.category, by: 'aprendido' } : null;
+}
+function rulesHTML() {
+  const rules = S.catRules?.list || [];
+  const learned = [...learnedCats('gasto').entries()].map(([k, c]) => ({ k, s: c.sample, b: learnedBest(c.c) })).filter((x) => x.b && !rules.some((r) => normNote(r.text) === x.k))
+    .sort((a, b) => b.b.n - a.b.n).slice(0, 6);
+  return `<section class="card" id="reglas">
+    <h2 style="margin-bottom:4px">Reglas de categorías</h2>
+    <p class="small muted" style="margin:0 0 10px">Si el detalle dice algo, la app elige la categoría sola: al dictar, al leer un comprobante y al escribir el detalle.</p>
+    <div class="list">${rules.map((r) => `<div class="list-row act"><div class="grow"><div class="name">«${esc(r.text)}» → ${esc(r.category)}</div><div class="meta">${r.type === 'ingreso' ? 'Ingreso' : 'Gasto'}</div></div>
+      <button class="btn sm ghost icon-only danger" data-action="ruleDel" data-id="${r.id}" aria-label="Borrar regla">${icon('x', 16)}</button></div>`).join('') || '<div class="small muted">Todavía no tenés reglas.</div>'}</div>
+    <button class="btn sm" style="margin-top:10px" data-action="ruleAdd">+ Regla</button>
+    ${learned.length ? `<div class="rec-sub" style="margin-top:14px">Aprendidas de cómo registrás</div><div class="list">${learned.map((x) => `<div class="list-row act"><div class="grow"><div class="name">«${esc(x.s)}» → ${esc(x.b.category)}</div><div class="meta">${x.b.n} veces</div></div>
+      <button class="btn sm" data-action="ruleLearn" data-id="${esc(`${x.s}|${x.b.category}`)}">Fijar</button></div>`).join('')}</div>` : ''}
+  </section>`;
+}
+function ruleForm(pre = {}) {
+  openForm({
+    title: 'Nueva regla',
+    fields: [
+      { name: 'text', label: 'Si el detalle dice', value: pre.text || '', required: true, placeholder: 'Ej.: farmacia, uber, pádel', full: true },
+      { name: 'type', label: 'Tipo', type: 'select', value: pre.type || 'gasto', options: [['gasto', 'Gasto'], ['ingreso', 'Ingreso']] },
+      { name: 'catGasto', label: 'Categoría', type: 'select', value: pre.category || '', options: catsOf('gasto').map((c) => [c, c]), showIf: (v) => v.type !== 'ingreso' },
+      { name: 'catIngreso', label: 'Categoría', type: 'select', value: pre.category || '', options: catsOf('ingreso').map((c) => [c, c]), showIf: (v) => v.type === 'ingreso' },
+    ],
+    submitLabel: 'Guardar regla',
+    onSubmit: (v) => {
+      const text = (v.text || '').trim();
+      if (normNote(text).length < 2) return 'Escribí una palabra de al menos 2 letras.';
+      const category = v.type === 'ingreso' ? v.catIngreso : v.catGasto;
+      const list = (S.catRules?.list || []).filter((r) => !(normNote(r.text) === normNote(text) && (r.type || 'gasto') === v.type));
+      S.catRules = { list: [...list, { id: uid(), text, type: v.type, category }], u: new Date().toISOString() };
+      save(); render();
+      toast(`Regla guardada: «${text}» → ${category} ✓`);
+    },
+  });
 }
 
 const OPTIONAL_CATS = new Set(['Gimnasio / deporte', 'Suscripciones', 'Ocio']);
@@ -2163,8 +2318,8 @@ function viewMovimientos() {
 
   <section class="card">
     <div class="card-head" style="margin-bottom:4px"><h2>Movimientos</h2>
-      <div class="filters"><label class="filter">Ver<select id="txAccount" aria-label="Filtrar por cuenta"><option value="">Todas las cuentas</option>${S.accounts.map((a) => `<option value="${a.id}" ${a.id === accFilter ? 'selected' : ''}>Sólo ${esc(a.name)}</option>`).join('')}</select></label>
-      <label class="filter"><select id="txKind" aria-label="Filtrar por tipo de gasto"><option value="">Todos los tipos</option>${KINDS.map(([k, label]) => `<option value="${k}" ${k === txKindSel ? 'selected' : ''}>Gastos ${label.toLowerCase()}</option>`).join('')}</select></label></div></div>
+      <div class="filters"><label class="filter"><select id="txKind" aria-label="Filtrar por tipo de gasto"><option value="">Todos los tipos</option>${KINDS.map(([k, label]) => `<option value="${k}" ${k === txKindSel ? 'selected' : ''}>Gastos ${label.toLowerCase()}</option>`).join('')}${(S.trips || []).map((tr) => `<option value="trip:${tr.id}" ${txKindSel === `trip:${tr.id}` ? 'selected' : ''}>Viaje: ${esc(tr.name)}</option>`).join('')}</select></label></div></div>
+    ${accCarouselHTML(accFilter)}
     <div class="tx-search">${icon('search', 16)}<input type="search" id="txSearch" value="${esc(txQuery)}" placeholder="Buscar: transporte, 25…" autocomplete="off" enterkeyhint="search" aria-label="Buscar movimientos">
       <button type="button" class="q-icon sm" data-action="txSearchClear" aria-label="Borrar búsqueda" ${txQuery.trim() ? '' : 'hidden'}>${icon('x', 16)}</button></div>
     <div id="txResults">${txResultsHTML()}</div>
@@ -2185,26 +2340,61 @@ let txQuery = '';
 // Filtro por tipo de gasto (fijo / variable / ocasional). No se guarda: al abrir la app vuelve a "todos"
 let txKindSel = '';
 // La lista de Movimientos: lo buscado (en todos los meses) o el mes elegido, con los filtros de cuenta y de tipo
+// Filtro de tipo: fijos / variables / ocasionales, o un viaje ("trip:id")
+const kindMatch = (t) => !txKindSel || (txKindSel.startsWith('trip:') ? tripOf(t)?.id === txKindSel.slice(5) : txKind(t) === txKindSel);
 function txResultsHTML() {
   if (txQuery.trim()) return txSearchHTML();
   const month = S.settings.txMonth || currentMonth(), acc = S.settings.txAccount || '';
   const list = S.transactions
-    .filter((t) => t.date?.startsWith(month) && (!acc || t.accountId === acc || t.toAccountId === acc) && (!txKindSel || txKind(t) === txKindSel))
+    .filter((t) => t.date?.startsWith(month) && (!acc || t.accountId === acc || t.toAccountId === acc) && kindMatch(t))
     .sort(sortTx);
-  // Una sola cuenta: el saldo después de cada movimiento (como en el extracto del banco)
+  // Una sola cuenta: el saldo después de cada movimiento (como en el extracto del banco). Todas: el de la cuenta de cada movimiento
   const RB = acc && !txKindSel ? runningBalances(acc) : null;
   const fixes = RB ? RB.logs.filter((x) => x.date.startsWith(month)) : [];
+  const rbAll = !acc ? new Map(list.map((t) => { const r = runningBalances(t.accountId); return [t.id, r && r.map.has(t.id) ? { bal: r.map.get(t.id), acc: r.acc } : null]; })) : null;
   if (!list.length && !fixes.length && (acc || txKindSel)) return '<div class="empty">No hay movimientos con ese filtro en este mes.</div>';
+  const tripSel = txKindSel.startsWith('trip:') ? tripById(txKindSel.slice(5)) : null;
   const kind = KINDS.find((k) => k[0] === txKindSel);
-  return `${kind ? `<div class="small muted tx-found">Gastos ${kind[1].toLowerCase()} de ${monthLabel(month, 'long')}: <b class="money">${fmtMoney(list.reduce((s, t) => s + txUSD(t), 0))}</b> en ${list.length} movimiento${list.length > 1 ? 's' : ''}</div>` : ''}${txListHTML(list, RB ? { rb: RB, fixes } : {})}
-    ${RB?.acc.apyAccrue ? '<div class="small muted" style="margin-top:6px">El saldo incluye los intereses que la cuenta suma sola cada día (no son movimientos).</div>' : ''}
-    ${!acc && list.length && S.accounts.length > 1 ? '<div class="small muted" style="margin-top:6px">Elegí una cuenta en «Ver» para ver el saldo después de cada movimiento.</div>' : ''}`;
+  const label = tripSel ? `Gastos del viaje "${esc(tripSel.name)}" en ${monthLabel(month, 'long')}` : kind ? `Gastos ${kind[1].toLowerCase()} de ${monthLabel(month, 'long')}` : '';
+  return `${label ? `<div class="small muted tx-found">${label}: <b class="money">${fmtMoney(list.reduce((s, t) => s + txUSD(t), 0))}</b> en ${list.length} movimiento${list.length === 1 ? '' : 's'}</div>` : ''}${txListHTML(list, RB ? { rb: RB, fixes } : { rbAll })}
+    ${RB?.acc.apyAccrue ? '<div class="small muted" style="margin-top:6px">El saldo incluye los intereses que la cuenta suma sola cada día (no son movimientos).</div>' : ''}`;
+}
+// Arriba de Movimientos: las cuentas como en la app del banco (se deslizan; tocá o deslizá para ver una)
+function accCarouselHTML(sel) {
+  if (S.accounts.length < 2) return '';
+  const t = totals();
+  const slide = (id, name, val, sub) => `<button type="button" class="acc-slide ${id === sel ? 'on' : ''}" data-action="accPick" data-id="${id}" data-slide="${id}">
+    <span class="as-name">${esc(name)}</span><b class="money">${val}</b><small class="muted">${sub}</small></button>`;
+  return `<div class="acc-carousel" id="accCarousel">${slide('', 'Todas las cuentas', fmtMoney(t.liquid), 'Lo que tenés disponible')}${S.accounts.map((a) => slide(a.id, a.name,
+    `${a.type === 'credito' && Number(a.balance) > 0 ? '−' : ''}${fmtIn(a.balance, a.currency)}`, a.type === 'credito' ? 'Deuda' : ACCOUNT_TYPES[a.type]?.label || '')).join('')}</div>
+    <div class="acc-dots">${['', ...S.accounts.map((a) => a.id)].map((id) => `<i class="${id === sel ? 'on' : ''}"></i>`).join('')}</div>`;
+}
+// Después de dibujar: el carrusel queda centrado en la cuenta elegida; al deslizar y soltar, se elige la que quedó al medio
+// (posición de una tarjeta dentro del carrusel, sin importar dónde está el carrusel en la página)
+const slideLeft = (el, s) => s.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
+function centerCarousel() {
+  const el = $('#accCarousel');
+  if (!el) return;
+  const on = el.querySelector('.acc-slide.on');
+  if (on) el.scrollLeft = slideLeft(el, on) - (el.clientWidth - on.clientWidth) / 2;
+}
+let carouselTimer = null;
+function onCarouselScroll(el) {
+  clearTimeout(carouselTimer);
+  carouselTimer = setTimeout(() => {
+    const mid = el.scrollLeft + el.clientWidth / 2;
+    let best = null, d = Infinity;
+    for (const s of el.querySelectorAll('.acc-slide')) { const c = slideLeft(el, s) + s.clientWidth / 2; if (Math.abs(c - mid) < d) { d = Math.abs(c - mid); best = s; } }
+    const id = best?.dataset.slide ?? '';
+    if (best && id !== (S.settings.txAccount || '')) { S.settings.txAccount = id; save(false); render(); }
+  }, 180);
 }
 
 /* Saldo de una cuenta después de cada movimiento, como en el extracto del banco: se parte del saldo de hoy y se va hacia atrás
    restando lo que pasó después (por fecha, hora y orden de carga). Las correcciones viejas que cambiaron el saldo sin dejar
    un movimiento (balanceLog) se muestran como una fila aparte al final de su día, así la cuenta cierra. */
-function runningBalances(accId) {
+function runningBalances(accId) { return memo(`rb|${accId}`, () => runningBalancesNow(accId)); }
+function runningBalancesNow(accId) {
   const a = S.accounts.find((x) => x.id === accId);
   if (!a) return null;
   const effect = (t) => txEffects(t).filter(([x]) => x === a).reduce((s, [, d]) => s + d, 0);
@@ -2238,7 +2428,7 @@ function txSearch(q, accFilter = S.settings.txAccount || '') {
 }
 
 function txSearchHTML() {
-  const all = txSearch(txQuery).filter((t) => !txKindSel || txKind(t) === txKindSel);
+  const all = txSearch(txQuery).filter(kindMatch);
   if (!all.length) return `<div class="empty">No encontré movimientos con “${esc(txQuery.trim())}”.</div>`;
   const real = all.filter((t) => !nonFlow(t));
   const out = real.filter((t) => t.type === 'gasto').reduce((s, t) => s + txUSD(t), 0);
@@ -2736,6 +2926,8 @@ const GLOSSARY = [
   ['Vencido', 'Pasó la fecha y sigue sin pagar. Queda separado hasta que lo pagues, y el pago cuenta para el mes al que correspondía.'],
   ['Ganancia realizada', 'Lo que ganaste (o perdiste) en lo que ya vendiste: lo cobrado menos la comisión menos lo que te había costado (al precio promedio). La no realizada es la de lo que todavía tenés.'],
   ['Suscripción', 'Un gasto que se repite pero no es obligatorio (gym, streaming, apps). Se puede pausar unas fechas (por ejemplo, un viaje) o cancelar.'],
+  ['Modo viaje', 'Cargás un viaje con sus fechas y presupuesto: lo que gastes esos días se suma solo al viaje, con su "hoy podés gastar", y no descalabra el presupuesto del mes.'],
+  ['Regla de categoría', 'Si el detalle de un movimiento dice algo (ej. "farmacia"), la app elige la categoría sola. También aprende de cómo registrás.'],
   ['Interés / Recompensa', 'Lo que te paga una plataforma por tener un activo (Earn, staking, intereses). Suma unidades sin costo: no cambia tu precio promedio de compra ni lo invertido. Si no sabés cuánto fue, usá "Ajustar a saldo real" en el historial del activo.'],
   ['Apartado para gastos anuales', 'Un gasto que se paga una vez al año (seguro, matrícula, impuesto) se separa en partes iguales todos los meses. Cuando vence, la plata ya está juntada y ese mes no se descalabra. Se puede apagar en cada fijo anual.'],
   ['Acumulado sin gastar', 'Lo que gastaste de menos hasta ayer frente a un ritmo parejo del mes. Es sólo informativo: no cambia ningún cálculo.'],
@@ -2781,6 +2973,7 @@ function viewAjustes() {
     </section>
 
     ${customCatsHTML()}
+    ${rulesHTML()}
 
     <section class="card" id="glosario">
       <h2 style="margin-bottom:4px">${icon('book', 18)} Glosario</h2>
@@ -3315,7 +3508,8 @@ function goalCurrent(g) {
   return a ? toUSD(a.balance, a.currency) : t.liquid; // (si borraste esa cuenta, cuenta tu liquidez)
 }
 
-const isVariable = (t) => t.type === 'gasto' && !nonFlow(t) && !t.recurringId && !t.scheduledId && !t.feeMonth;
+// (los gastos de un viaje con presupuesto propio tampoco: salen de ese presupuesto)
+const isVariable = (t) => t.type === 'gasto' && !nonFlow(t) && !t.recurringId && !t.scheduledId && !t.feeMonth && !tripSeparate(t);
 
 // Números base del plan, todo en USD por mes
 function planNumbers() {
@@ -3707,7 +3901,10 @@ function localParse(text) {
     const words = [...customCatWords(isIncome ? 'ingreso' : 'gasto'), ...(isIncome ? INC_WORDS : CAT_WORDS)];
     let category = isIncome ? 'Otros ingresos' : 'Otros gastos';
     const catText = raw.replace(/\b(con )?(la )?tarjeta( de credito| de debito)?\b/g, ' '); // "con tarjeta de crédito" no es recarga de celular
-    for (const [cat, list] of words) if (list.split(' ').some((w) => w.length > 2 && new RegExp(`\\b${w}\\b`).test(catText))) { category = cat; break; }
+    // Primero tus reglas (y lo que aprendió de cómo registrás); si no, las palabras de siempre
+    const rc = ruleCategory(isIncome ? 'ingreso' : 'gasto', catText);
+    if (rc) category = rc.category;
+    else for (const [cat, list] of words) if (list.split(' ').some((w) => w.length > 2 && new RegExp(`\\b${w}\\b`).test(catText))) { category = cat; break; }
     // Si nombraste la categoría misma ("40 en transporte", "salud 80")
     if (OTHER_CATS.has(category)) {
       const hit = catsOf(isIncome ? 'ingreso' : 'gasto').find((c) => { const w = norm(c).split(/[^a-z0-9]+/).find((k) => k.length >= 4 && !['pago', 'otros'].includes(k)); return !OTHER_CATS.has(c) && w && new RegExp(`\\b${w}\\b`).test(catText); });
@@ -4301,7 +4498,9 @@ function mergeRemote(R) {
     applyTx(t, 1); // sólo afecta cuentas que ya existían acá; las cuentas nuevas traen su saldo
     // (las compras/ventas del otro dispositivo se unen más abajo, junto con las editadas o borradas)
   }
-  for (const k of ['accounts', 'holdings', 'recurring', 'scheduled', 'goals', 'loans', 'customCats']) {
+  // Reglas de categorías: gana la versión editada más tarde
+  if ((R.catRules?.u || '') > (S.catRules?.u || '')) S.catRules = JSON.parse(JSON.stringify(R.catRules));
+  for (const k of ['accounts', 'holdings', 'recurring', 'scheduled', 'goals', 'loans', 'customCats', 'trips']) {
     S[k] = (S[k] || []).filter((x) => !dead.has(x.id));
     for (const x of S[k]) {
       const rx = (R[k] || []).find((y) => y.id === x.id);
@@ -5509,11 +5708,27 @@ function whenLabel(date, time) {
   return `${d}${time ? `, ${time}` : ''}`;
 }
 
+// "Deshacer" después de registrar: saca lo que se agregó (también un débito automático que haya disparado) y deja los saldos como estaban
+function undoToast(msg, beforeIds) {
+  const added = S.transactions.filter((x) => !beforeIds.has(x.id));
+  if (!added.length) return toast(msg);
+  toast(msg, 6500, { label: 'Deshacer', fn: () => {
+    for (const x of added) {
+      if (!S.transactions.includes(x)) continue;
+      applyTx(x, -1);
+      if (!x.feeAcc) tombstone(x.id); // (el débito del seguro se puede volver a hacer con el mismo id: no se marca como borrado)
+    }
+    S.transactions = S.transactions.filter((x) => !added.includes(x));
+    snapshot(); save(); render();
+    toast('Deshecho ✓');
+  } });
+}
 function quickEntry(type = 'gasto', t = null, pre = null) {
   if (!S.accounts.length) return toast('Primero agregá una cuenta en Cuentas.');
   const st = {
     type: t?.type || type, amount: t ? t.amount : '', category: t?.category || '', note: t?.note && t.note !== t.category ? t.note : '', memo: t?.memo || '',
     accountId: t?.familyPaid ? FAMILY_ID : t?.accountId || lastAccountFor(t?.type || type), date: t?.date || todayISO(), time: t?.time || nowTime(), showAcc: false, showWhen: false,
+    noTrip: t?.trip === false, // (sacado del viaje a mano)
     ...(pre || {}),
   };
   const dlg = $('#quickDlg');
@@ -5549,9 +5764,11 @@ function quickEntry(type = 'gasto', t = null, pre = null) {
         <button type="button" class="q-cat q-cat-new" data-q="newcat"><span class="q-cat-ico">${icon('plus', 20)}</span><span class="q-cat-name">Nueva</span></button></div>
       <input type="text" id="qNote" class="q-note ${isOther ? 'q-need' : ''}" placeholder="${isOther ? '¿Qué fue? (obligatorio) Ej.: Reparación del hogar' : 'Detalle (opcional). Ej.: Compra de alimentos'}" value="${esc(st.note)}" autocomplete="off">
       ${isOther ? `<textarea id="qMemo" class="q-memo" rows="2" placeholder="Explicalo con tus palabras si querés (opcional). Ej.: Fue un gasto imprevisto que no entra en otra categoría">${esc(st.memo)}</textarea>` : ''}
+      <div class="q-sug" id="qSug" hidden></div>
       <div class="q-chips">
         <button type="button" class="q-chip" data-q="acc">${accIcon(acc)}<span>${acc?.id === FAMILY_ID ? 'Lo pagó <b>tu familia</b>' : `${out ? 'Sale de' : 'Entra a'} <b>${esc(acc?.name || '—')}</b>`}</span>${icon('chevron', 14)}</button>
         <button type="button" class="q-chip" data-q="when">${icon('calendar', 16)}<span>${whenLabel(st.date, st.time)}</span>${icon('chevron', 14)}</button>
+        ${out && tripFor(st.date) ? `<button type="button" class="q-chip ${st.noTrip ? '' : 'q-trip'}" data-q="trip">${icon('plane', 16)}<span>${st.noTrip ? 'Fuera del viaje' : `Viaje: <b>${esc(tripFor(st.date).name)}</b>`}</span></button>` : ''}
       </div>
       <div class="q-accs" ${st.showAcc ? '' : 'hidden'}>${accs.map((a) => `<button type="button" class="q-acc ${a.id === st.accountId ? 'on' : ''}" data-q-acc="${a.id}">
         ${accIcon(a)}<span>${esc(a.name)}<small>${fmtIn(a.balance, a.currency)}${a.type === 'credito' ? ' de deuda' : ''}</small></span></button>`).join('')}
@@ -5566,10 +5783,11 @@ function quickEntry(type = 'gasto', t = null, pre = null) {
   const err = (m) => { const p = dlg.querySelector('.form-error'); p.textContent = m; p.hidden = false; };
 
   dlg.onclick = (e) => {
-    const b = e.target.closest('[data-q],[data-q-type],[data-q-cat],[data-q-acc],[data-q-fav]');
+    const b = e.target.closest('[data-q],[data-q-type],[data-q-cat],[data-q-acc],[data-q-fav],[data-q-sug]');
     if (!b) { if (e.target === dlg) dlg.close(); return; }
     if (b.hasAttribute('data-q-fav')) { dlg.close(); addFavorite(b.dataset.id); return; }
     read();
+    if (b.dataset.qSug) { st.category = b.dataset.qSug; return paint(false); }
     if (b.dataset.qType) {
       if (b.dataset.qType === st.type) return;
       st.type = b.dataset.qType;
@@ -5597,6 +5815,7 @@ function quickEntry(type = 'gasto', t = null, pre = null) {
     if (q === 'receipt') { dlg.close(); pickReceipt(); }
     if (q === 'acc') { st.showAcc = !st.showAcc; st.showWhen = false; paint(false); }
     if (q === 'when') { st.showWhen = !st.showWhen; st.showAcc = false; paint(false); }
+    if (q === 'trip') { st.noTrip = !st.noTrip; paint(false); }
     if (q === 'del') { dlg.close(); ACTIONS.delTx(t.id); }
   };
   dlg.onsubmit = (e) => {
@@ -5613,6 +5832,9 @@ function quickEntry(type = 'gasto', t = null, pre = null) {
     { const w = confirmOnce(`q|${st.type}|${amount}|${fam ? 'fam' : acc.id}|${st.date}|${category}`, txWarnings({ type: st.type, amount, accountId: fam ? '' : acc.id, date: st.date, category, prev: t })); if (w) return err(w); }
     const next = { type: st.type, amount: round2(amount), category, note: st.note || category, memo: OTHER_CATS.has(category) && st.memo ? st.memo : undefined, accountId: fam ? '' : acc.id, date: st.date || todayISO(), time: st.time || '',
       familyPaid: fam || undefined, currency: fam ? acc.currency : undefined };
+    // (dentro de un viaje: queda en el viaje salvo que lo hayas sacado)
+    if (!fam && next.type === 'gasto' && tripFor(next.date)) next.trip = st.noTrip ? false : undefined;
+    const beforeIds = new Set(S.transactions.map((x) => x.id));
     if (st.receipt) S.settings.receiptPayer = st.accountId; // la próxima vez, el mismo "quién pagó"
     if (!fam) S.settings.lastAccount = { ...(S.settings.lastAccount || {}), [st.type]: acc.id };
     if (t) {
@@ -5630,7 +5852,25 @@ function quickEntry(type = 'gasto', t = null, pre = null) {
     }
     dlg.close();
     snapshot(); save(); render();
-    toast(t ? 'Cambios guardados ✓' : fam ? 'Guardado ✓ · lo pagó tu familia (no sale de tus cuentas)' : `${st.type === 'gasto' ? 'Gasto' : 'Ingreso'} guardado ✓ · ${acc.name}: ${fmtIn(acc.balance, acc.currency)}`);
+    const msg = t ? 'Cambios guardados ✓' : fam ? 'Guardado ✓ · lo pagó tu familia (no sale de tus cuentas)' : `${st.type === 'gasto' ? 'Gasto' : 'Ingreso'} guardado ✓ · ${acc.name}: ${fmtIn(acc.balance, acc.currency)}`;
+    if (t) toast(msg); else undoToast(msg, beforeIds);
+  };
+  // Mientras escribís el detalle: la categoría de tus reglas (o la que aprendió). Sin categoría elegida, la elige sola
+  let sugTimer = null;
+  dlg.oninput = (e) => {
+    if (e.target.id !== 'qNote') return;
+    clearTimeout(sugTimer);
+    sugTimer = setTimeout(() => {
+      const box = $('#qSug'); if (!box) return;
+      const s = ruleCategory(st.type, e.target.value);
+      if (s && !st.category) {
+        st.category = s.category;
+        dlg.querySelectorAll('.q-cat').forEach((c) => c.classList.toggle('on', c.dataset.qCat === s.category));
+      }
+      const show = s && s.category !== st.category;
+      box.hidden = !show;
+      box.innerHTML = show ? `<button type="button" class="q-sug-btn" data-q-sug="${esc(s.category)}">${catIcon(s.category, 16)}<span>¿Es <b>${esc(s.category)}</b>? ${s.by === 'regla' ? 'Tu regla' : 'Lo cargaste así antes'}</span></button>` : '';
+    }, 220);
   };
   paint(true);
   dlg.showModal();
@@ -5800,7 +6040,9 @@ function parseReceipt(text) {
   const note = concept ? (allCaps(concept) ? sentence(concept) : concept.charAt(0).toUpperCase() + concept.slice(1)) : dest ? `Pago a ${allCaps(dest) ? cap(dest) : dest}` : '';
   const catText = norm(`${concept} ${dest}`);
   let category = 'Otros gastos';
-  for (const [cat, list] of [...customCatWords('gasto'), ...CAT_WORDS]) if (list.split(' ').some((w) => w.length > 2 && new RegExp(`\\b${w}\\b`).test(catText))) { category = cat; break; }
+  const rc = ruleCategory('gasto', catText) || ruleCategory('gasto', note);
+  if (rc) category = rc.category;
+  else for (const [cat, list] of [...customCatWords('gasto'), ...CAT_WORDS]) if (list.split(' ').some((w) => w.length > 2 && new RegExp(`\\b${w}\\b`).test(catText))) { category = cat; break; }
   return { amount, date, time, note, category };
 }
 
@@ -6503,7 +6745,7 @@ function txRowHTML(t, bal = null, balAcc = null) {
     : `${esc(shortCat(t.category || ''))} · ${t.familyPaid ? 'Lo pagó tu familia' : esc(acc?.name || 'cuenta eliminada')}`;
   return `<button class="tx-row" data-action="editTx" data-id="${t.id}">
     <span class="tx-ico ${t.type}">${ico}</span>
-    <span class="tx-main"><span class="tx-title">${esc(title)}${t.recurringId ? ` <span class="tag">${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? `factura de ${monthLabel(t.forMonth, 'long')}` : 'fijo'}</span>` : t.scheduledId ? ` <span class="tag">programado${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? ` de ${monthLabel(t.forMonth, 'long')}` : ''}</span>` : ''}${t.familyPaid ? ' <span class="tag fam">familia</span>' : ''}${t.balFix ? ' <span class="tag">no cuenta</span>' : ''}</span><span class="tx-meta">${meta}${t.time ? ` · ${esc(t.time)}` : ''}</span></span>
+    <span class="tx-main"><span class="tx-title">${esc(title)}${t.recurringId ? ` <span class="tag">${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? `factura de ${monthLabel(t.forMonth, 'long')}` : 'fijo'}</span>` : t.scheduledId ? ` <span class="tag">programado${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? ` de ${monthLabel(t.forMonth, 'long')}` : ''}</span>` : ''}${t.familyPaid ? ' <span class="tag fam">familia</span>' : ''}${t.balFix ? ' <span class="tag">no cuenta</span>' : ''}${tripOf(t) ? ' <span class="tag">viaje</span>' : ''}</span><span class="tx-meta">${meta}${t.time ? ` · ${esc(t.time)}` : ''}</span></span>
     <span class="tx-amt money ${t.type}">${sign}${fmtIn(t.amount, cur)}${t.type === 'transferencia' && t.toAmount && to ? `<small class="tx-to">→ ${fmtIn(t.toAmount, to.currency)}</small>` : ''}${bal != null && balAcc ? `<small class="tx-bal">${balAcc.type === 'credito' ? 'deuda ' : ''}${fmtIn(bal, balAcc.currency)}</small>` : ''}</span>
   </button>`;
 }
@@ -6517,13 +6759,14 @@ const dayLabel = (iso) => {
 };
 
 // opts.rb: saldos de una cuenta (runningBalances) → cada movimiento muestra el saldo que quedó y cada día, con cuánto cerró
-function txListHTML(list, { rb = null, fixes = [] } = {}) {
+function txListHTML(list, { rb = null, fixes = [], rbAll = null } = {}) {
   if (!list.length && !fixes.length) return '<div class="empty">Todavía no hay movimientos. Tocá <b>− Gasto</b> o <b>+ Ingreso</b> para empezar.</div>';
   // Las correcciones sin movimiento van al final de su día (arriba, porque la lista va de lo más nuevo a lo más viejo)
   const rows = [...fixes.map((x) => ({ fix: x, date: x.date, k: `${x.date}~` })), ...list.map((t) => ({ t, date: t.date, k: `${t.date}${t.time || ''}${t.created || ''}` }))]
     .sort((x, y) => (y.date === x.date ? (x.fix ? -1 : y.fix ? 1 : 0) : y.date.localeCompare(x.date)));
 
   const balOf = (row) => (row.fix ? row.fix.after : rb?.map.get(row.t.id));
+  const rowBal = (t) => (rb ? [rb.map.get(t.id), rb.acc] : rbAll?.get(t.id) ? [rbAll.get(t.id).bal, rbAll.get(t.id).acc] : [null, null]);
   const L = (v) => `${rb?.acc.type === 'credito' ? 'deuda ' : ''}${fmtIn(v, rb?.acc.currency)}`;
   let html = '', last = '';
   for (const row of rows) {
@@ -6535,7 +6778,7 @@ function txListHTML(list, { rb = null, fixes = [] } = {}) {
     html += row.fix
       ? `<div class="tx-row tx-fix"><span class="tx-ico">${icon('edit', 18)}</span><span class="tx-main"><span class="tx-title">Corrección sin movimiento</span><span class="tx-meta">El saldo se corrigió sin registrar el detalle</span></span>
           <span class="tx-amt money">${row.fix.shown > 0 ? '+' : '−'}${fmtIn(Math.abs(row.fix.shown), rb.acc.currency)}<small class="tx-bal">${L(row.fix.after)}</small></span></div>`
-      : txRowHTML(row.t, rb ? rb.map.get(row.t.id) : null, rb?.acc);
+      : txRowHTML(row.t, ...rowBal(row.t));
   }
   return `<div class="tx-list">${html}</div>`;
 }
@@ -6992,6 +7235,7 @@ const VIEW_FN = {
   resumen: () => viewResumen(), movimientos: () => viewMovimientos(), plan: () => viewPlan(),
   fijos: () => viewFijos(), programados: () => viewProgramados(), presupuesto: () => viewPresupuesto(), metas: () => viewMetas(),
   cuentas: () => viewCuentas(), prestamos: () => viewPrestamos(), inversiones: () => viewInversiones(), dolar: () => viewDolar(),
+  viajes: () => viewViajes(),
   pagos: () => viewPagos(), analisis: () => viewAnalisis(), consejos: () => viewConsejos(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
 };
 
@@ -7105,6 +7349,7 @@ function renderNow() {
   const content = $('#content');
   content.innerHTML = fileBannerHTML() + VIEW_FN[v]();
   drawCharts();
+  centerCarousel();
   $('#curLocalBtn').textContent = curLabel(S.settings.localCurrency);
   $$('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.cur === S.settings.displayCurrency));
   document.body.classList.toggle('privado', !!S.settings.privacy);
@@ -8501,11 +8746,13 @@ function transferForm(fromId, t = null) {
       S.settings.lastTransfer = { from: v.from, to: v.to };
       const next = { type: 'transferencia', date: v.date || todayISO(), time: v.time || '', accountId: v.from, toAccountId: v.to, amount: v.amount,
         toAmount: same ? '' : got, fxRate: same ? null : rate, category: '', note: v.note };
+      const beforeIds = new Set(S.transactions.map((x) => x.id));
       if (t) { applyTx(t, -1); Object.assign(t, next); applyTx(t, 1); }
       else { const tx = { id: uid(), created: new Date().toISOString(), ...next }; S.transactions.push(tx); applyTx(tx, 1); }
       snapshot(); save(); render();
-      const to = S.accounts.find((a) => a.id === v.to);
-      toast(`Listo ✓ ${to.name}: ${fmtIn(to.balance, to.currency)}`);
+      const to = S.accounts.find((a) => a.id === v.to), fromA = S.accounts.find((a) => a.id === v.from);
+      const msg = `Listo ✓ ${fromA ? `${fromA.name}: ${fmtIn(fromA.balance, fromA.currency)} · ` : ''}${to.name}: ${fmtIn(to.balance, to.currency)}`;
+      if (t) toast(msg); else undoToast(msg, beforeIds);
     },
   });
   // Calcula "lo que llega" y la comparación con el oficial apenas se abre
@@ -8890,6 +9137,13 @@ const ACTIONS = {
   // Desde Análisis: ver los movimientos de un tipo (fijos / variables / ocasionales) en el mes actual
   needCats: () => needCatsForm(),
   setMode: (m) => setMode(m === 'simple'),
+  tripAdd: () => tripForm(),
+  tripEdit: (id) => { const tr = tripById(id); if (tr) tripForm(tr); },
+  tripMovs: (id) => { const tr = tripById(id); if (!tr) return; txKindSel = `trip:${id}`; txQuery = ''; S.settings.txAccount = ''; S.settings.txMonth = tr.from > todayISO() ? '' : tr.from.slice(0, 7) <= currentMonth() && tr.to.slice(0, 7) >= currentMonth() ? '' : tr.from.slice(0, 7); go('movimientos'); },
+  ruleAdd: () => ruleForm(),
+  ruleDel: (id) => { S.catRules = { list: (S.catRules?.list || []).filter((r) => r.id !== id), u: new Date().toISOString() }; save(); render(); },
+  ruleLearn: (k) => { const i = k.lastIndexOf('|'); ruleForm({ text: k.slice(0, i), category: k.slice(i + 1), type: 'gasto' }); },
+  accPick: (id) => { S.settings.txAccount = id || ''; save(false); render(); },
   // Un mes que había quedado dentro de la pausa: se cobra igual
   unpauseMonth: (ids) => { const [id, m] = ids.split('|'); const r = byId(S.recurring, id); if (r) { unpauseMonth(r, m); processRecurring(); save(); render(); } },
   txKindGo: (k) => { txKindSel = k; txQuery = ''; S.settings.txMonth = ''; go('movimientos'); },
@@ -9007,6 +9261,8 @@ function bindEvents() {
     if (e.target.closest('[data-more-close]')) closeMore();
   });
   $('#moreBackdrop').addEventListener('click', closeMore);
+  // Carrusel de cuentas (Movimientos): al deslizar y soltar, se elige la cuenta que quedó al medio
+  $('#content').addEventListener('scroll', (e) => { if (e.target.id === 'accCarousel') onCarouselScroll(e.target); }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#moreMenu').hidden) closeMore(); });
   $('#fabBtn').addEventListener('click', () => quickEntry('gasto'));
   // Las secciones "Ver más" recuerdan si las dejaste abiertas y dibujan sus gráficos al abrirse
@@ -9331,6 +9587,9 @@ function setupBackButton() {
   processRecurring();
   render();
   setTimeout(() => syncPriceHistory(), 4000); // historial de precios de cripto y oro que falte
+  // Acceso directo del ícono (Android: mantené apretado el ícono → "Gasto" o "Ingreso")
+  const quickParam = new URLSearchParams(location.search).get('quick');
+  if (quickParam === 'gasto' || quickParam === 'ingreso') { history.replaceState(null, '', location.pathname); Lock.then(() => setTimeout(() => quickEntry(quickParam), 200)); }
   if (!existed && !FileSync.handle && !CloudSync.enabled()) { save(false); Lock.then(welcome); refreshAll({ silent: true }); return; }
   maybeMonthClose();
   const last = S.settings.lastRefresh ? Date.parse(S.settings.lastRefresh) : 0;

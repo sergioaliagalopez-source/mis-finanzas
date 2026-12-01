@@ -1065,3 +1065,26 @@ html:has(dialog[open]) body { overflow-x: hidden; touch-action: pan-y; }
 /* Registro rápido: un nombre de cuenta largo se corta con "…" (no empuja el botón fuera de la pantalla) */
 .q-chip { min-width: 0; }
 .q-chip span { min-width: 0; }
+
+/* ---------------- Carrusel de cuentas (Movimientos) ---------------- */
+.acc-carousel { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; padding: 6px 2px 2px; margin: 4px -2px 0; touch-action: pan-x pan-y; overscroll-behavior-x: contain; }
+.acc-carousel::-webkit-scrollbar { display: none; }
+.acc-slide { flex: 0 0 72%; scroll-snap-align: center; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; min-width: 0; }
+.acc-slide.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+.acc-slide .as-name { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc-slide b { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc-slide small { font-size: 12px; }
+.acc-dots { display: flex; justify-content: center; gap: 6px; margin: 8px 0 6px; }
+.acc-dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--border); transition: width .2s; }
+.acc-dots i.on { width: 16px; background: var(--accent); }
+@media (min-width: 761px) { .acc-slide { flex-basis: 30%; } }
+
+/* ---------------- Modo viaje ---------------- */
+.trip-nums { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 14px; color: var(--text-2); }
+.trip-nums b { color: var(--text); }
+.q-chip.q-trip { border-color: var(--accent); color: var(--text); }
+
+/* ---------------- Sugerencia de categoría (registro rápido) ---------------- */
+.q-sug-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; border: 1px dashed var(--accent); background: none; color: var(--text-2); font-size: 13px; cursor: pointer; max-width: 100%; }
+.q-sug-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-sug-btn b { color: var(--text); }
