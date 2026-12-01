@@ -1107,3 +1107,9 @@ html:has(dialog[open]) body { overflow-x: hidden; touch-action: pan-y; }
 .acc-act .ico:first-child { color: var(--accent); }
 .acc-act .ico:last-child { color: var(--muted); }
 .rec-presets.in-form { margin-top: 0; }
+
+/* Pestañas de Pagos: Este mes · Fijos · De una vez */
+.pg-tabs { display: flex; gap: 4px; padding: 4px; margin-bottom: 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.pg-tabs button { flex: 1 1 0; min-width: 0; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 14px; padding: 9px 6px; border-radius: 9px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg-tabs button.on { background: var(--text); color: var(--bg); font-weight: 600; }
+.tab-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-style: normal; font-weight: 700; vertical-align: 1px; }

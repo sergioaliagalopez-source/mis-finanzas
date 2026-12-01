@@ -179,10 +179,8 @@ const BLEND_USDC_POOL = 'ecf788e3-d2ef-4fdd-9ece-8a2d96226ddf';
 
 // Abajo (en el celular) van Inicio, Movimientos y Plan; todo lo demás se abre desde "Más"
 const MORE_GROUPS = [
+  // (Pagos va en la barra de abajo; Fijos y "De una vez" son pestañas dentro de Pagos)
   ['Organizar tu mes', [
-    ['pagos', 'Pagos', 'check', 'Qué pagar este mes y si te alcanza'],
-    ['fijos', 'Fijos', 'repeat', 'Lo que se repite cada mes'],
-    ['programados', 'Programados', 'calendar', 'Gastos de una sola vez, con fecha'],
     ['presupuesto', 'Presupuesto', 'pie', 'Topes de gasto por categoría'],
     ['metas', 'Metas', 'target', 'A qué querés llegar'],
     ['viajes', 'Viajes', 'plane', 'Presupuesto de tus viajes'],
@@ -196,8 +194,7 @@ const MORE_GROUPS = [
     ['dolar', 'Dólar', 'dollar', 'Tipo de cambio'],
   ]],
   ['Entender tus números', [
-    ['analisis', 'Análisis', 'chart', 'En qué gastás'],
-    ['consejos', 'Consejos', 'sparkle', 'Ahorrar y ganar más'],
+    ['analisis', 'Análisis', 'chart', 'En qué gastás y consejos'],
     ['informe', 'Informe', 'download', 'PDF o Excel'],
   ]],
   ['La app', [
@@ -206,8 +203,18 @@ const MORE_GROUPS = [
   ]],
 ];
 const MORE_VIEWS = MORE_GROUPS.flatMap(([, list]) => list.map(([v]) => v));
-const VIEWS = { resumen: 'Inicio', movimientos: 'Movimientos', plan: 'Plan', ...Object.fromEntries(MORE_GROUPS.flatMap(([, list]) => list.map(([v, l]) => [v, l]))) };
-const VIEW_ALIAS = {};
+const VIEWS = { resumen: 'Inicio', movimientos: 'Movimientos', pagos: 'Pagos', fijos: 'Fijos', programados: 'De una vez',
+  ...Object.fromEntries(MORE_GROUPS.flatMap(([, list]) => list.map(([v, l]) => [v, l]))) };
+// Pantallas que ya no existen solas: Plan (lo suyo está en Inicio y Pagos) y Consejos (dentro de Análisis)
+const VIEW_ALIAS = { plan: 'resumen', consejos: 'analisis' };
+// Pestañas de Pagos: en la barra se marca Pagos y el título dice Pagos
+const NAV_OF = { fijos: 'pagos', programados: 'pagos' };
+// Pestañas de arriba de Pagos: este mes, lo que se repite y lo de una sola vez
+function pagosTabsHTML(active) {
+  const pend = pendingRecurring().length, sp = schedPending().length;
+  const tab = (id, label, n) => `<button type="button" class="${id === active ? 'on' : ''}" data-action="go" data-id="${id}" role="tab" aria-selected="${id === active}">${label}${n ? ` <i class="tab-badge">${n}</i>` : ''}</button>`;
+  return `<div class="pg-tabs" role="tablist">${tab('pagos', 'Este mes')}${tab('fijos', 'Fijos', pend)}${tab('programados', 'De una vez', sp)}</div>`;
+}
 
 /* ---------------- Estado ---------------- */
 
@@ -929,7 +936,6 @@ function viewResumen() {
   ${backupWarnHTML()}
   ${installBannerHTML()}
   ${cashWarnHTML()}
-  ${dueSoonBanner()}
   ${feeWarnHTML()}
   ${pauseAskHTML()}`;
 
@@ -961,7 +967,6 @@ function viewResumen() {
   ${backupWarnHTML()}
   ${installBannerHTML()}
   ${cashWarnHTML()}
-  ${dueSoonBanner()}
   ${feeWarnHTML()}
   ${pauseAskHTML()}
   <section class="card hero">
@@ -1049,7 +1054,7 @@ function viewInversiones() {
   const gp = t.invWithCost - t.cost;
   return `
   ${S.holdings.map((h) => positionWarnHTML(h)).join('')}
-  ${noKey ? `<div class="banner">Las criptomonedas se actualizan solas. Para que las <b>acciones y ETF</b> también se actualicen, pegá una clave gratuita de Finnhub en <a href="#" data-action="go" data-id="ajustes">Ajustes</a>. Mientras tanto podés cargar el precio a mano con “Editar”.</div>` : ''}
+  ${noKey ? `<div class="banner">Las criptomonedas se actualizan solas. Para que las <b>acciones y ETF</b> también se actualicen, pegá una clave gratuita de Finnhub <a href="#" data-action="go" data-id="inversiones" data-anchor="claves">más abajo</a>. Mientras tanto podés cargar el precio a mano con “Editar”.</div>` : ''}
   <div class="tiles">
     ${tile('Valor del portafolio', fmtMoney(t.inv), `${S.holdings.length} activo${S.holdings.length === 1 ? '' : 's'}`)}
     ${tile('Costo cargado', t.cost ? fmtMoney(t.cost) : '—', 'Según tu precio promedio de compra')}
@@ -1059,7 +1064,7 @@ function viewInversiones() {
   <a href="#" class="link-row" data-action="go" data-id="miplan">${icon('shield', 18)}<span>Perfil de inversión</span><span class="spacer"></span><span class="muted small">${(() => { const pr = planProfile(), g = Number(planOf().emergencyGoal) || 0, e = planAlloc().by.emergencia; return [pr ? `Perfil ${PLAN_LEVELS[pr.level].name.toLowerCase()}` : 'Definí tu perfil', g && e < g ? 'completá tu fondo de emergencia' : ''].filter(Boolean).join(' · '); })()}</span>${icon('right', 18)}</a>
   <section class="card">
     <div class="card-head"><h2>Mis posiciones</h2>
-      <div class="toolbar"><button class="btn" data-action="go" data-id="ajustes" data-anchor="importar">Importar desde mi chat</button>
+      <div class="toolbar"><button class="btn" data-action="go" data-id="inversiones" data-anchor="importar">Importar desde mi chat</button>
       <button class="btn primary" data-action="addHolding">+ Agregar activo</button></div></div>
     <div class="list show-sm">${[...S.holdings].sort((a, b) => holdingValue(b) - holdingValue(a)).map((h) => {
       const v = holdingValue(h), c = holdingCost(h), g = v - c, hasCost = Number(h.avgCost) > 0;
@@ -1080,7 +1085,9 @@ function viewInversiones() {
       <tbody>${rows || `<tr><td colspan="10" class="empty">Todavía no cargaste activos.</td></tr>`}
       ${rows ? `<tr class="total"><td colspan="5">Total</td><td class="num money">${fmtMoney(t.inv)}</td><td></td><td class="num money ${cls(gp)}">${t.cost ? fmtMoney(gp, { sign: true }) : ''}</td><td class="num">100%</td><td></td></tr>` : ''}
       </tbody></table></div>
-  </section>`;
+  </section>
+  ${stockKeysHTML()}
+  ${importChatHTML()}`;
 }
 
 // Cuentas sin saldo que nunca se usaron (ej. "Tarjeta 2" de ejemplo): se pueden quitar de un toque
@@ -2512,7 +2519,9 @@ function txSearchHTML() {
 
 // Acceso directo a otra sección (ej. desde Movimientos o Plan)
 function shortcutHTML(view, sub, warn = false) {
-  const it = MORE_GROUPS.flatMap(([, l]) => l).find(([v]) => v === view);
+  // (Pagos y sus pestañas no están en "Más")
+  const it = [...MORE_GROUPS.flatMap(([, l]) => l), ['pagos', 'Pagos', 'check'], ['fijos', 'Fijos', 'repeat'], ['programados', 'De una vez', 'calendar']].find(([v]) => v === view)
+    || [view, VIEWS[view] || view, 'right'];
   return `<button class="shortcut" data-action="go" data-id="${view}">
     <span class="sc-ico">${icon(it[2], 20)}</span>
     <span class="sc-txt"><b>${it[1]}</b><small class="${warn ? 'warn-text' : ''}">${sub}</small></span></button>`;
@@ -2522,7 +2531,7 @@ function shortcutHTML(view, sub, warn = false) {
 
 function viewFijos() {
   const sug = fixedSuggestions();
-  return `${sug.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>¿Los hacemos fijos?</h2></div>
+  return `${pagosTabsHTML('fijos')}${sug.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>¿Los hacemos fijos?</h2></div>
     <div class="small muted" style="margin-bottom:4px">Se repiten todos los meses con un monto parecido.</div>
     <div class="list">${sug.map((s, i) => `<div class="list-row act">
       <div class="grow"><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.category)} · ${s.months.map((m) => monthLabel(m)).join(', ')}</div></div>
@@ -2621,7 +2630,7 @@ function fixedSuggestions() {
 }
 
 function viewProgramados() {
-  return `<section class="card"><div class="card-head"><span class="muted small">De una sola vez, con fecha: matrícula, trámites, regalos…</span><button class="btn sm primary" data-action="addSched">+ Programar</button></div>
+  return `${pagosTabsHTML('programados')}<section class="card"><div class="card-head"><span class="muted small">De una sola vez, con fecha: matrícula, trámites, regalos…</span><button class="btn sm primary" data-action="addSched">+ Programar</button></div>
     ${schedHTML()}</section>`;
 }
 
@@ -2843,6 +2852,7 @@ function viewPagos() {
   };
   const section = (title, arr, extra = '') => (arr.length ? `<div class="rec-sub">${title}${extra}</div><div class="list">${arr.map(row).join('')}</div>` : '');
   return `
+  ${pagosTabsHTML('pagos')}
   <section class="card">
     <div class="card-head" style="margin-bottom:8px"><h2>${capMonth(currentMonth())}</h2><span class="muted small">${inMonth.length} pago${inMonth.length === 1 ? '' : 's'}</span></div>
     <div class="month-sum">
@@ -2855,10 +2865,10 @@ function viewPagos() {
     ${section('Por pagar', pend)}
     ${section('Se separa ahora, vence el mes que viene', next, ` · <span class="money">${L(sum(next))}</span>`)}
     ${section('Ya pagados', paid)}
-    ${!list.length ? '<div class="empty">No tenés pagos cargados este mes. Agregá tus fijos (alquiler, luz, agua…) en Fijos o un gasto con fecha en Programados.</div>' : ''}
+    ${!list.length ? '<div class="empty">No tenés pagos cargados este mes. Agregá tus fijos (alquiler, luz, agua…) en la pestaña Fijos o un gasto con fecha en "De una vez".</div>' : ''}
   </section>
   ${cashForecastHTML()}
-  <div class="shortcuts">${shortcutHTML('fijos', 'Lo de todos los meses')}${shortcutHTML('programados', 'Gastos con fecha')}</div>`;
+  ${incomeSafetyHTML()}`;
 }
 
 function viewPrestamos() { return loansHTML(); }
@@ -3008,39 +3018,18 @@ const GLOSSARY = [
   ['Fondo de emergencia', 'Plata disponible para imprevistos. Lo ideal es que cubra de 3 a 6 meses de gastos.'],
 ];
 function viewAjustes() {
-  const s = S.settings;
   return `
   <div class="settings-grid">
     <section class="card" id="modo">
       <h2 style="margin-bottom:8px">Modo de la app</h2>
       ${modeSwitchHTML('data-action="setMode" data-id')}
-      <p class="small muted" style="margin:10px 0 0"><b>Simple</b>: sólo lo del día a día (Inicio, Movimientos, Pagos, Fijos, Programados, Cuentas y Respaldo).
+      <p class="small muted" style="margin:10px 0 0"><b>Simple</b>: sólo lo del día a día (Inicio, Movimientos, Pagos con tus fijos, Cuentas y Respaldo).
         <b>Avanzado</b>: también inversiones, dólar, análisis, metas, préstamos, informes y más. Se elige en cada teléfono; los datos y los cálculos son los mismos.</p>
     </section>
     ${isInstalled() ? '' : `<section class="card" id="instalar"><h2 style="margin-bottom:8px">${icon('download', 18)} Instalar la app</h2>${installHelpHTML()}</section>`}
     <section class="card" id="bloqueo">
       <h2 style="margin-bottom:8px">${icon('lock', 18)} Bloqueo con ${BIO} o PIN</h2>
       ${lockSettingsHTML()}
-    </section>
-
-    <section class="card">
-      <h2 style="margin-bottom:8px">Precios de acciones y ETF</h2>
-      <p class="small" style="color:var(--text-2);margin-top:0">Las criptomonedas se actualizan solas. Para acciones y ETF hace falta una clave gratis de
-        <a href="https://finnhub.io/register" target="_blank" rel="noopener">Finnhub</a>.</p>
-      <div class="form-row"><input type="password" id="setFinnhub" value="${esc(s.finnhubKey)}" placeholder="Clave de Finnhub" autocomplete="off"></div>
-      <p class="small" style="color:var(--text-2);margin:6px 0">Para completar solos los <b>cierres de días anteriores</b> (desde tu primera compra): el plan gratis de Finnhub puede no incluirlos; con una clave gratis de
-        <a href="https://twelvedata.com/pricing" target="_blank" rel="noopener">Twelve Data</a> sí. Sin claves, podés cargar el cierre de un día a mano en el historial del activo; los días sin precio usan el último conocido (marcado como estimado).</p>
-      <div class="form-row"><input type="password" id="setTwelve" value="${esc(s.twelveKey || '')}" placeholder="Clave de Twelve Data (opcional)" autocomplete="off"></div>
-      <button class="btn" data-action="saveKey">Guardar claves</button>
-    </section>
-
-    <section class="card" id="importar">
-      <h2 style="margin-bottom:8px">Importar mi portafolio desde mi chat</h2>
-      <p class="small" style="color:var(--text-2);margin-top:0">Copiá este pedido, pegalo en tu chat de Claude y pegá abajo lo que te devuelva.</p>
-      <div class="prompt-box" id="chatPrompt">${esc(CHAT_PROMPT)}</div>
-      <div class="toolbar" style="margin:10px 0 14px"><button class="btn" data-action="copyPrompt">Copiar pedido</button></div>
-      <textarea id="importText" placeholder='[{"symbol":"SPY","quantity":1.5,"avgCost":480,"platform":"broker"}]'></textarea>
-      <div class="toolbar" style="margin-top:10px"><button class="btn primary" data-action="importHoldings">Importar</button></div>
     </section>
 
     ${customCatsHTML()}
@@ -3058,6 +3047,29 @@ function viewAjustes() {
     </section>
   </div>
   <button class="link-btn" style="margin:0" data-action="reminderHelp">${icon('flame', 14)} ¿Cómo activo un recordatorio diario?</button>`;
+}
+// Inversiones: claves para los precios de acciones y ETF, e importar desde el chat (antes estaban en Ajustes)
+function stockKeysHTML() {
+  const s = S.settings;
+  return `<section class="card" id="claves">
+      <h2 style="margin-bottom:8px">Precios de acciones y ETF</h2>
+      <p class="small" style="color:var(--text-2);margin-top:0">Las criptomonedas se actualizan solas. Para acciones y ETF hace falta una clave gratis de
+        <a href="https://finnhub.io/register" target="_blank" rel="noopener">Finnhub</a>.</p>
+      <div class="form-row"><input type="password" id="setFinnhub" value="${esc(s.finnhubKey)}" placeholder="Clave de Finnhub" autocomplete="off"></div>
+      ${helpHTML('Para completar solos los <b>cierres de días anteriores</b> (desde tu primera compra): el plan gratis de Finnhub puede no incluirlos; con una clave gratis de <a href="https://twelvedata.com/pricing" target="_blank" rel="noopener">Twelve Data</a> sí. Sin claves, podés cargar el cierre de un día a mano en el historial del activo; los días sin precio usan el último conocido (marcado como estimado).', '¿Y los días anteriores?')}
+      <div class="form-row" style="margin-top:8px"><input type="password" id="setTwelve" value="${esc(s.twelveKey || '')}" placeholder="Clave de Twelve Data (opcional)" autocomplete="off"></div>
+      <button class="btn" data-action="saveKey">Guardar claves</button>
+    </section>`;
+}
+function importChatHTML() {
+  return `<section class="card" id="importar">
+      <h2 style="margin-bottom:8px">Importar mi portafolio desde mi chat</h2>
+      <p class="small" style="color:var(--text-2);margin-top:0">Copiá este pedido, pegalo en tu chat de Claude y pegá abajo lo que te devuelva.</p>
+      <div class="prompt-box" id="chatPrompt">${esc(CHAT_PROMPT)}</div>
+      <div class="toolbar" style="margin:10px 0 14px"><button class="btn" data-action="copyPrompt">Copiar pedido</button></div>
+      <textarea id="importText" placeholder='[{"symbol":"SPY","quantity":1.5,"avgCost":480,"platform":"broker"}]'></textarea>
+      <div class="toolbar" style="margin-top:10px"><button class="btn primary" data-action="importHoldings">Importar</button></div>
+    </section>`;
 }
 /* ---------------- Análisis ---------------- */
 
@@ -3446,8 +3458,11 @@ function viewAnalisis() {
   const { a, n } = D;
   const st = savingsStatus(a.rate);
   const prevM = addMonths(month, -1);
+  // (lo que antes era "Consejos": arriba de todo, lo que la app ve en tus números)
   return `
   ${periodBarHTML(a, n)}
+  <section class="card"><div class="card-head"><h2>Lo que veo en tus números</h2></div>${insightList(insightsFor(a))}</section>
+  ${a.rate == null || a.rate < 10 ? `<section class="card"><div class="card-head"><h2>Ideas para ganar más</h2><span class="muted small">tu ahorro está bajo</span></div>${insightList(incomeIdeas(a))}</section>` : ''}
   <div class="tiles">
     ${tile('Ingreso promedio', fmtMoney(a.income), 'por mes')}
     ${tile('Gasto promedio', fmtMoney(a.expense), a.income ? `${fmtPct((a.expense / a.income) * 100, false)} de tus ingresos` : 'por mes')}
@@ -3494,16 +3509,6 @@ function viewPresupuesto() {
 }
 
 // Consejos: lo que se ve en tus números e ideas para ganar más
-function viewConsejos() {
-  const D = analysisData();
-  if (!D) return noAnalysisHTML();
-  return `
-  ${periodBarHTML(D.a, D.n)}
-  <section class="card"><div class="card-head"><h2>Lo que veo en tus números</h2></div>${insightList(insightsFor(D.a))}</section>
-  ${D.a.rate == null || D.a.rate < 10 ? `<section class="card"><div class="card-head"><h2>Ideas para ganar más</h2><span class="muted small">tu ahorro está bajo</span></div>${insightList(incomeIdeas(D.a))}</section>` : ''}
-  <div class="shortcuts">${shortcutHTML('presupuesto', 'Plan para ahorrar más')}${shortcutHTML('metas', S.goals.length ? `${S.goals.length} meta${S.goals.length > 1 ? 's' : ''}` : 'Crear una meta')}</div>
-  ${DISCLAIMER}`;
-}
 
 const roundNice = (v) => (v >= 1000 ? Math.round(v / 100) * 100 : Math.round(v));
 
@@ -3758,23 +3763,6 @@ function goalsMiniHTML(P = planNumbers()) {
 }
 
 // Plan: lo importante del mes en una pantalla; el detalle está en Metas, Presupuesto, Análisis y Consejos
-function viewPlan() {
-  const nb = Object.keys(S.budgets).length;
-  return `
-  ${spendCardHTML()}
-  ${S.goals.length ? `<section class="card"><div class="card-head" style="margin-bottom:6px"><h2>Tus metas</h2><a href="#" data-action="go" data-id="metas" class="small">Ver detalle</a></div>${goalsMiniHTML()}</section>`
-    : `<section class="card" style="text-align:center;padding:24px 20px">
-    <h2 style="font-size:17px;margin-bottom:6px">¿A qué querés llegar?</h2>
-    <p class="muted small" style="margin:0 auto 14px;max-width:420px">Poné cuánto querés juntar y te digo cuánto ahorrar por mes.</p>
-    <button class="btn primary" data-action="addGoal">${icon('target', 16)} Crear mi meta</button></section>`}
-  ${incomeSafetyHTML()}
-  <div class="shortcuts">
-    ${shortcutHTML('presupuesto', nb ? `${nb} tope${nb > 1 ? 's' : ''} este mes` : 'Poné topes por categoría')}
-    ${shortcutHTML('analisis', 'En qué gastás')}
-    ${shortcutHTML('consejos', 'Ahorrar y ganar más')}
-    ${shortcutHTML('metas', 'Proyección y récord')}
-  </div>`;
-}
 
 function goalForm(g) {
   const isNew = !g;
@@ -5106,19 +5094,6 @@ function daysUntil(iso) {
   return n < 0 ? `venció hace ${-n} día${n === -1 ? '' : 's'}` : n === 0 ? 'hoy' : n === 1 ? 'mañana' : `en ${n} días`;
 }
 
-// Aviso de pagos que vencen en 3 días o menos (o ya vencidos). Con la ✕ se oculta; vuelve si cambia algo
-// (otro pago que se acerca, o un día menos para el vencimiento).
-const dueSoonList = () => upcomingItems(3).filter((it) => it.type === 'gasto' && !it.undated);
-const dueSoonKey = (list) => `${todayISO()}|${list.map((it) => `${it.name}@${it.date}`).join(',')}`;
-function dueSoonBanner() {
-  const urgent = dueSoonList();
-  if (!urgent.length || S.settings.dueHidden === dueSoonKey(urgent)) return '';
-  // Como mucho 3 (los más urgentes primero); el resto se ve en Pagos
-  const MAX = 3, more = urgent.length - MAX;
-  return `<div class="banner due-banner">${icon('alert', 16)}<span>${urgent.slice(0, MAX).map((it) => `<b>${esc(it.name)}</b> ${daysUntil(it.date)} (${fmtIn(it.amount, it.currency)})`).join(' · ')}${more > 0
-    ? ` · <a href="#" data-action="go" data-id="pagos">y ${more} más</a>` : ''}</span>
-    <button class="btn sm ghost icon-only" data-action="dueHide" aria-label="Ocultar aviso" title="Ocultar">${icon('x', 14)}</button></div>`;
-}
 
 /* ---------------- Cierre de mes ---------------- */
 
@@ -6446,7 +6421,7 @@ async function buildReport(fromM, toM, onStep) {
         nota: [undatedBase(h) && `${fmtNum(baseQty(h))} sin fecha de compra (no contados)`, tradesM.some((x) => x.src === 'importado') && 'incluye cantidades importadas', !last && 'sin precio en el mes', last && sinPrecio && `${sinPrecio} día(s) sin precio`, estimados && `${estimados} día(s) con precio estimado (último conocido)`].filter(Boolean).join('; ') });
     }
     if (noPrice) monthQuality.push(`${noPrice} día(s) de inversiones sin ningún precio anterior (no hay de dónde estimarlo).`);
-    if (estPrice) monthQuality.push(`${estPrice} día(s) de inversiones con precio estimado (el último precio conocido). Para completarlos: una clave de Twelve Data en Ajustes, o cargá el cierre a mano en el historial del activo.`);
+    if (estPrice) monthQuality.push(`${estPrice} día(s) de inversiones con precio estimado (el último precio conocido). Para completarlos: una clave de Twelve Data en Inversiones, o cargá el cierre a mano en el historial del activo.`);
     const trades = S.holdings.flatMap((h) => { const rmap = realizedMap(h); return (h.trades || []).filter((x) => x.date?.startsWith(m)).map((x) => ({ fecha: x.date, activo: h.symbol, operacion: tradeLabel(x),
       realizadaUSD: rmap.get(x.id) ?? null, brutoUSD: x.cash > 0 ? R2(Number(x.gross) || Number(x.cash)) : null, retencionUSD: x.cash > 0 ? R2(Number(x.wh) || 0) : null,
       cantidad: x.qty, precio: x.price || 0, comision: x.fee || 0, totalUSD: x.side === 'ajuste' ? 0 : isIncomeTrade(x) ? R2(incomeUSD(h, x)) : R2(x.qty * x.price + (x.side === 'compra' ? 1 : -1) * (x.fee || 0)), origen: x.src === 'importado' ? 'Importado sin fecha (estimado)' : x.src === 'chat' ? 'Importado del chat' : x.src === 'saldo' ? 'Ajuste a saldo real' : 'Registrado' })); }).sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -7267,11 +7242,11 @@ function addFavorite(id) {
 /* ---------------- Render ---------------- */
 
 const VIEW_FN = {
-  resumen: () => viewResumen(), movimientos: () => viewMovimientos(), plan: () => viewPlan(),
+  resumen: () => viewResumen(), movimientos: () => viewMovimientos(),
   fijos: () => viewFijos(), programados: () => viewProgramados(), presupuesto: () => viewPresupuesto(), metas: () => viewMetas(),
   cuentas: () => viewCuentas(), prestamos: () => viewPrestamos(), inversiones: () => viewInversiones(), dolar: () => viewDolar(),
   viajes: () => viewViajes(), cuenta: () => viewCuenta(),
-  pagos: () => viewPagos(), analisis: () => viewAnalisis(), consejos: () => viewConsejos(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
+  pagos: () => viewPagos(), analisis: () => viewAnalisis(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
 };
 
 /* ---------------- Modo Simple / Avanzado (como "Lite" y "Pro" en otras apps) ----------------
@@ -7378,18 +7353,18 @@ function render() { return withPass(renderNow); }
 function renderNow() {
   if (VIEW_ALIAS[S.settings.view]) S.settings.view = VIEW_ALIAS[S.settings.view];
   const v = VIEWS[S.settings.view] ? S.settings.view : 'resumen';
-  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
-  $('#viewTitle').textContent = VIEWS[v];
-  document.title = `${VIEWS[v]} · MyFinance`;
+  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === (NAV_OF[v] || v)));
+  $('#viewTitle').textContent = VIEWS[NAV_OF[v] || v];
+  document.title = `${VIEWS[NAV_OF[v] || v]} · MyFinance`;
   const content = $('#content');
   content.innerHTML = fileBannerHTML() + VIEW_FN[v]();
   drawCharts();
   centerCarousel();
   $('#curLocalBtn').textContent = curLabel(S.settings.localCurrency);
-  $$('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.cur === S.settings.displayCurrency));
+  $$('.top-actions .seg button').forEach((b) => b.classList.toggle('on', b.dataset.cur === S.settings.displayCurrency));
   document.body.classList.toggle('privado', !!S.settings.privacy);
   $('#privacyBtn').innerHTML = icon(S.settings.privacy ? 'eyeOff' : 'eye');
-  $('#moreBtn').classList.toggle('active', MORE_VIEWS.includes(v) && !(isSimple() && v === 'pagos'));
+  $('#moreBtn').classList.toggle('active', MORE_VIEWS.includes(v));
   $('#lastRefresh').innerHTML = footHTML();
   tipEl().hidden = true;
   fillSheet(); // si hay una hoja abierta (ej. Fijos), se actualiza también
@@ -9188,7 +9163,7 @@ const ACTIONS = {
   txKindGo: (k) => { txKindSel = k; txQuery = ''; S.settings.txMonth = ''; go('movimientos'); },
   installApp: async () => { if (!installEvt) return; installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); installEvt = null; render(); if (r?.outcome === 'accepted') toast('Listo: buscá MyFinance en la pantalla de inicio de tu teléfono.', 5000); },
   installDismiss: () => { S.settings.installDismissed = true; save(false); render(); },
-  dueHide: () => { S.settings.dueHidden = dueSoonKey(dueSoonList()); save(false); render(); },
+
   planStepAdd: () => {
     const inp = $('#planStepNew'), text = inp?.value.trim();
     if (!text) { inp?.focus(); return toast('Escribí el paso.'); }
@@ -9377,7 +9352,7 @@ function bindEvents() {
   $('#sheetDlg').addEventListener('close', () => { sheetView = null; });
   // iOS ignora user-scalable=no en Safari: se bloquea el pellizco a mano
   ['gesturestart', 'gesturechange'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
-  $$('.seg button').forEach((b) => b.addEventListener('click', () => { S.settings.displayCurrency = b.dataset.cur; save(false); render(); }));
+  $$('.top-actions .seg button').forEach((b) => b.addEventListener('click', () => { S.settings.displayCurrency = b.dataset.cur; save(false); render(); }));
   $('#privacyBtn').addEventListener('click', () => { S.settings.privacy = !S.settings.privacy; save(false); render(); });
   // Un solo botón: precios y tipos de cambio + ponerse al día con tus otros dispositivos (si tenés la sincronización)
   $('#refreshBtn').addEventListener('click', () => {
