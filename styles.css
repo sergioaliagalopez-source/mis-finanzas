@@ -1039,7 +1039,7 @@ body:not(.simple) .nav-simple { display: none !important; }
 @media (max-width: 760px) {
   .fields:has([data-field="freq"]) { grid-template-columns: 1fr 1fr; }
   .fields:has([data-field="freq"]) > .field:not(.full) { min-width: 0; }
-  .fields:has([data-field="freq"]) select, .fields:has([data-field="freq"]) input { min-width: 0; width: 100%; }
+  .fields:has([data-field="freq"]) select, .fields:has([data-field="freq"]) input:not([type="checkbox"]):not([type="radio"]) { min-width: 0; width: 100%; }
 }
 /* "Más opciones": una línea discreta que despliega lo que se usa poco */
 .field.check[data-field="more"] { background: none; padding: 4px 2px; align-items: center; }
@@ -1051,3 +1051,17 @@ body:not(.simple) .nav-simple { display: none !important; }
 /* Suscripción pausada */
 .rec-pause { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); font-size: 14px; color: var(--text-2); }
 .rec-pause .link-btn { margin: 0; flex: none; }
+
+/* ---------------- Ventanas quietas: sólo se desplazan de arriba a abajo ----------------
+   Nada adentro puede ser más ancho que la ventana (así no se "corre" hacia los costados al deslizar) */
+dialog { overflow-x: hidden; max-width: 100vw; }
+#dlgForm, .quick, .sheet, .more-menu { overflow-x: hidden; overscroll-behavior: contain; touch-action: pan-y pinch-zoom; }
+.fields > *, .field, .field > *, .check-txt { min-width: 0; }
+.field select, .field input:not([type="checkbox"]):not([type="radio"]), .field textarea { max-width: 100%; }
+.field.check input[type="checkbox"] { flex: none; width: 22px; height: 22px; }
+.check-txt, .hint, .fx-hint, .imp-lot, .calc-item > span:first-child { overflow-wrap: anywhere; }
+/* La página de atrás tampoco se mueve mientras hay una ventana abierta */
+html:has(dialog[open]) body { overflow-x: hidden; touch-action: pan-y; }
+/* Registro rápido: un nombre de cuenta largo se corta con "…" (no empuja el botón fuera de la pantalla) */
+.q-chip { min-width: 0; }
+.q-chip span { min-width: 0; }
