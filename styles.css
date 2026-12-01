@@ -1032,3 +1032,22 @@ body:not(.simple) .nav-simple { display: none !important; }
 .tx-day-bal { text-transform: none; letter-spacing: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .tx-fix { cursor: default; opacity: .8; }
 .tx-fix:active { background: none; }
+
+/* ---------------- Formulario de fijos (más simple) ---------------- */
+.rec-kind-hint { margin-top: -8px; }
+/* En el celular, los datos cortos van de a dos (monto y moneda, cada cuánto y día, cuenta y categoría) */
+@media (max-width: 760px) {
+  .fields:has([data-field="freq"]) { grid-template-columns: 1fr 1fr; }
+  .fields:has([data-field="freq"]) > .field:not(.full) { min-width: 0; }
+  .fields:has([data-field="freq"]) select, .fields:has([data-field="freq"]) input { min-width: 0; width: 100%; }
+}
+/* "Más opciones": una línea discreta que despliega lo que se usa poco */
+.field.check[data-field="more"] { background: none; padding: 4px 2px; align-items: center; }
+.field.check[data-field="more"] input { position: absolute; opacity: 0; pointer-events: none; }
+.field.check[data-field="more"] .check-txt { color: var(--accent); font-size: 14px; font-weight: 600; flex-direction: row; align-items: center; gap: 6px; }
+.field.check[data-field="more"] .check-txt::after { content: "\203A"; font-size: 18px; transition: transform .2s; }
+.field.check[data-field="more"]:has(input:checked) .check-txt::after { transform: rotate(90deg); }
+.field.check[data-field="more"]:has(input:checked) { background: none; }
+/* Suscripción pausada */
+.rec-pause { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); font-size: 14px; color: var(--text-2); }
+.rec-pause .link-btn { margin: 0; flex: none; }

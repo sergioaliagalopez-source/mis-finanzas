@@ -719,7 +719,7 @@ function openForm({ title, fields, submitLabel = 'Guardar', onSubmit, onInput, o
     const val = f.value ?? '';
     let input;
     switch (f.type) {
-      case 'html': return `<div class="field full">${f.html}</div>`;
+      case 'html': return `<div class="field full"${f.name ? ` data-field="${f.name}"` : ''}>${f.html}</div>`;
       case 'select':
         input = `<select id="${id}" name="${f.name}">${f.options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`; break;
       case 'textarea': input = `<textarea id="${id}" name="${f.name}" placeholder="${esc(f.placeholder || '')}">${esc(val)}</textarea>`; break;
@@ -1255,8 +1255,8 @@ function pauseText(r) {
   if (!p || p.to < todayISO()) return '';
   const months = (p.months || []).filter((m) => m >= currentMonth());
   const what = freqOf(r) === 'semanal' ? `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`
-    : months.length ? `no se cobra en ${months.map((m) => monthName(Number(m.slice(5, 7)))).join(', ')}` : `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`;
-  return ` · ⏸ Pausado: ${what}${p.note ? ` (${esc(p.note)})` : ''}${p.resume ? ` · vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}`;
+    : months.length ? `no se cobra en ${months.map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`;
+  return ` · Pausada: ${what}${p.note ? ` (${esc(p.note)})` : ''}${p.resume ? ` · vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}`;
 }
 function pauseForm(r) {
   const p = r.pause && r.pause.to >= todayISO() ? r.pause : null;
@@ -1264,12 +1264,12 @@ function pauseForm(r) {
   openForm({
     title: `Pausar ${r.name}`,
     fields: [
-      { type: 'html', html: `<p class="small" style="margin:0;color:var(--text-2)">Mientras dure la pausa, ${r.type === 'ingreso' ? 'no se espera este ingreso' : 'no se cobra'}: no se registra solo, no queda pendiente y no se separa de lo que podés gastar. Los meses anteriores no cambian.</p>` },
+      { type: 'html', html: `<p class="small" style="margin:0;color:var(--text-2)">Mientras dure la pausa ${r.type === 'ingreso' ? 'no se espera' : 'no se cobra ni se separa de lo que podés gastar'}. Los meses anteriores no cambian.</p>` },
       { name: 'from', label: canResume ? 'Desde (el próximo cobro)' : 'Desde', type: 'date', value: p?.from || nextChargeDate(r), required: true },
       { name: 'to', label: 'Hasta', type: 'date', value: p?.to || '', required: true },
       ...(canResume ? [{ name: 'resume', label: '¿Cuándo volvés a pagar? (opcional)', type: 'date', value: p?.resume || '', full: true,
         hint: `Desde ese pago se cobra ese día de cada mes (hoy es el día ${r.day}).` }] : []),
-      { name: 'note', label: 'Motivo (opcional)', value: p?.note || '', placeholder: 'Ej.: Viaje', full: true },
+      { name: 'note', label: 'Motivo', value: p?.note || '', placeholder: 'Opcional · Ej.: Viaje', full: true },
       { type: 'html', html: '<div id="pauseHint" class="fx-hint"></div>' },
       ...(p ? [{ name: 'remove', label: 'Quitar la pausa (vuelve a cobrarse como siempre)', type: 'checkbox', full: true }] : []),
     ],
@@ -1529,7 +1529,7 @@ function recurringRowHTML(r, month) {
   // Empieza más adelante (ej. lo creaste el 14 con vencimiento el 1): no se pide ni se descuenta este mes
   else if (r.startMonth && r.startMonth > month) status = `<span class="status neutral">Empieza en ${monthLabel(r.startMonth, 'long')}</span>`;
   // Pausado este mes (viaje, vacaciones…): se puede cobrar igual
-  else if (month >= currentMonth() && pausedAt(r, month)) status = `<span class="status neutral">⏸ Pausado</span><button class="btn sm ghost" data-action="unpauseMonth" data-id="${r.id}|${month}">Cobrar igual</button>`;
+  else if (month >= currentMonth() && pausedAt(r, month)) status = `<span class="status neutral">Pausada</span><button class="btn sm ghost" data-action="unpauseMonth" data-id="${r.id}|${month}">Cobrar igual</button>`;
   else if (month < currentMonth()) {
     // La factura del mes pasado que se paga este mes todavía se puede pagar
     if (prevBillUnpaid(r) === month) status = `<button class="btn sm primary" data-action="payRecurring" data-id="${r.id}|${month}">Ya pagué</button>`;
@@ -1550,7 +1550,7 @@ function recurringRowHTML(r, month) {
   return `<div class="list-row act rec-row ${on ? '' : 'off'}">
     <label class="rec-check" title="Se repite"><input type="checkbox" data-repeat="${r.id}" ${on ? 'checked' : ''}><span></span></label>
     <div class="grow"><div class="name">${esc(r.name)}</div>
-      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${isOptional(r) ? ' · opcional' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}${fundMeta(r)}${on ? pauseText(r) : ''}</div></div>
+      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}${fundMeta(r)}${on ? pauseText(r) : ''}</div></div>
     <div class="val"><div class="money ${r.type === 'ingreso' ? 'up' : ''}">${isVar(r) ? '≈ ' : ''}${r.type === 'ingreso' ? '+' : '−'}${fmtIn(recAmount(r), r.currency)}${freqUnit(r) ? `<small class="muted">${freqUnit(r)}</small>` : ''}</div></div>
     ${status}
     <button class="btn sm ghost icon-only" data-action="editRecurring" data-id="${r.id}" title="Editar">${icon('settings', 16)}</button>
@@ -1579,72 +1579,96 @@ function recurringHTML(month) {
   const out = on.filter((r) => r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
   const avg = on.some((r) => freqOf(r) !== 'mensual');
   return `<div class="small muted" style="margin-bottom:6px">La casilla marcada = se repite (cada mes, semana o año).</div>
-    <div class="list">${on.map((r) => recurringRowHTML(r, month)).join('') || '<div class="empty">Ninguno marcado para repetirse.</div>'}</div>
+    <div class="list">${on.filter((r) => !isOptional(r)).map((r) => recurringRowHTML(r, month)).join('') || (on.length ? '' : '<div class="empty">Ninguno marcado para repetirse.</div>')}</div>
+    ${on.some(isOptional) ? `<div class="rec-sub">Suscripciones</div><div class="list">${on.filter(isOptional).map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
     ${on.length ? `<div class="small muted" style="margin-top:10px">Cada mes${avg ? ' (en promedio)' : ''}: entran <b class="money">${fmtMoney(inc)}</b>, salen <b class="money">${fmtMoney(out)}</b> → te quedan <b class="money">${fmtMoney(inc - out)}</b>.</div>` : ''}
     ${off.length ? `<div class="rec-sub">Guardados (no se repiten)</div><div class="list">${off.map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
     ${presets}`;
 }
 
+// Tipo de un fijo para el formulario: ingreso, gasto fijo (obligatorio) o suscripción (gym, streaming…: se puede pausar o cancelar).
+// Una suscripción se guarda como gasto con optional = true (si su categoría no lo dice ya)
+const recKind = (r) => (r.type === 'ingreso' ? 'ingreso' : isOptional(r) ? 'suscripcion' : 'gasto');
+const REC_KINDS = [['gasto', 'Gasto fijo'], ['suscripcion', 'Suscripción'], ['ingreso', 'Ingreso fijo']];
+const REC_KIND_HINT = { gasto: 'Lo que tenés que pagar: alquiler, servicios, cuotas.', suscripcion: 'Gym, streaming, apps: se puede pausar o cancelar.', ingreso: 'Sueldo, renta, lo que te entra seguido.' };
+const REC_NAME_PH = { gasto: 'Ej.: Alquiler, Servicio de internet', suscripcion: 'Ej.: Gimnasio, Streaming', ingreso: 'Ej.: Sueldo, Ingreso por trabajo' };
 function recurringForm(r, preset = null) {
   const isNew = !r;
   r = r || { type: 'gasto', name: '', amount: '', currency: S.settings.localCurrency, accountId: S.accounts.find((a) => a.type !== 'credito')?.id, category: '', day: null, ...(preset || {}) };
   const accOpts = S.accounts.map((a) => [a.id, `${a.name} (${curLabel(a.currency)})`]);
+  const kind0 = recKind(r);
+  const p = r.pause && r.pause.to >= todayISO() ? r.pause : null;
+  const pauseInfo = p ? `<div class="rec-pause"><span>Pausada${(p.months || []).length ? `: no se cobra en ${(p.months || []).filter((m) => m >= currentMonth()).map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')}` : ` del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`}${p.resume ? `. Vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}</span>
+      <button type="button" class="link-btn" data-close-run="pause">Cambiar</button></div>`
+    : '<button type="button" class="btn sm wide" data-close-run="pause">Pausar unas fechas</button>';
+  const isGasto = (v) => v.type !== 'ingreso';
   openForm({
-    title: isNew ? 'Nuevo ingreso o gasto fijo' : `Editar: ${r.name}`,
+    title: isNew ? 'Nuevo fijo' : r.name,
     fields: [
-      { name: 'type', label: 'Tipo', type: 'select', value: r.type, options: [['ingreso', 'Ingreso fijo (sueldo, renta…)'], ['gasto', 'Gasto fijo (alquiler, servicios…)']], full: true },
-      { name: 'name', label: 'Nombre', value: r.name, required: true, placeholder: 'Ej.: Ingreso por trabajo, Servicio de internet', full: true },
-      { name: 'freq', label: '¿Cada cuánto?', type: 'select', value: freqOf(r), options: FREQS, full: true },
-      { name: 'amount', label: isVar(r) ? 'Monto aproximado' : 'Monto (cada vez)', type: 'number', value: r.amount, required: true },
+      { name: 'type', label: 'Tipo', type: 'select', value: kind0, options: REC_KINDS, full: true },
+      { type: 'html', html: `<div class="hint rec-kind-hint" id="recKindHint">${REC_KIND_HINT[kind0]}</div>` },
+      { name: 'name', label: 'Nombre', value: r.name, required: true, placeholder: REC_NAME_PH[kind0], full: true },
+      { name: 'amount', label: isVar(r) ? 'Monto aproximado' : 'Monto', type: 'number', value: r.amount, required: true },
       { name: 'currency', label: 'Moneda', type: 'select', value: r.currency, options: CURRENCIES.map(([c, n]) => [c, `${curLabel(c)} — ${n}`]) },
-      { name: 'variable', label: 'El monto cambia cada mes (luz, agua, gas…)', type: 'checkbox', value: !!r.variable, full: true, showIf: (v) => v.freq !== 'semanal',
-        hint: 'Poné un monto aproximado. La app reserva el promedio de lo que pagaste los últimos meses y, al pagar, te pide lo que vino en la factura. No se registra solo.' },
-      // Devengado: la factura de noviembre (luz, agua, gas) se paga a principios de diciembre → se separa en noviembre
-      { name: 'payNext', label: 'La factura es del mes y se paga a principios del siguiente', type: 'checkbox', value: !!r.payNext, full: true, showIf: (v) => v.freq === 'mensual' && v.type === 'gasto',
-        hint: 'Ej. la luz de noviembre que pagás el 1 de diciembre: se separa de lo que podés gastar en noviembre y, al pagarla, no se descuenta otra vez. El "Día del mes" es el día en que vence (del mes siguiente).' },
-      { name: 'accountId', label: 'Cuenta', type: 'select', value: r.accountId, options: accOpts, full: true },
-      { name: 'catGasto', label: 'Categoría', type: 'select', value: r.category, options: catsOf('gasto').map((c) => [c, c]), showIf: (v) => v.type === 'gasto' },
-      { name: 'catIngreso', label: 'Categoría', type: 'select', value: r.category, options: catsOf('ingreso').map((c) => [c, c]), showIf: (v) => v.type === 'ingreso' },
-      { name: 'weekday', label: 'Día de la semana', type: 'select', value: r.weekday ?? weekdayOf(todayISO()), full: true, showIf: (v) => v.freq === 'semanal',
-        options: [1, 2, 3, 4, 5, 6, 0].map((d) => [d, DIAS_SEMANA[d][0].toUpperCase() + DIAS_SEMANA[d].slice(1)]), hint: 'Se registra solo cada semana ese día.' },
-      { name: 'month', label: 'Mes del año', type: 'select', value: r.month || Number(currentMonth().slice(5, 7)), showIf: (v) => v.freq === 'anual',
+      { name: 'freq', label: '¿Cada cuánto?', type: 'select', value: freqOf(r), options: FREQS },
+      { name: 'day', label: 'Día de cobro', value: r.day || '', placeholder: 'Sin día', showIf: (v) => v.freq !== 'semanal' },
+      { name: 'weekday', label: 'Día', type: 'select', value: r.weekday ?? weekdayOf(todayISO()), showIf: (v) => v.freq === 'semanal',
+        options: [1, 2, 3, 4, 5, 6, 0].map((d) => [d, DIAS_SEMANA[d][0].toUpperCase() + DIAS_SEMANA[d].slice(1)]) },
+      { name: 'month', label: 'Mes del año', type: 'select', value: r.month || Number(currentMonth().slice(5, 7)), full: true, showIf: (v) => v.freq === 'anual',
         options: Array.from({ length: 12 }, (_, i) => [i + 1, monthName(i + 1).replace(/^\w/, (c) => c.toUpperCase())]) },
-      { name: 'fund', label: 'Separar una parte cada mes hasta que venza (apartado)', type: 'checkbox', value: r.fund !== false, full: true, showIf: (v) => v.freq === 'anual' && v.type === 'gasto',
-        hint: 'Ej. un seguro anual de Bs 1.200: se separan Bs 100 por mes de lo que podés gastar, así el mes que vence no te descalabra.' },
-      { name: 'day', label: 'Día del mes', value: r.day || '', placeholder: 'Vacío = sin día fijo', showIf: (v) => v.freq !== 'semanal', hint: 'Con día: se registra solo (si el monto cambia, sólo te avisa que vence). Sin día: te queda pendiente para marcar cuando pase.' },
-      { name: 'optional', label: 'Opcional (se puede pausar o cancelar: gym, streaming…)', type: 'checkbox', value: isOptional({ ...r, type: 'gasto' }), full: true, showIf: (v) => v.type === 'gasto',
-        hint: 'Obligatorio = no lo podés dejar de pagar (alquiler, servicios, cuotas). En "¿Cómo se calcula?" se ven separados.' },
-      { name: 'active', label: 'Se repite', type: 'checkbox', value: repeats(r), full: true, hint: 'Desmarcalo si ya no se repite (lo cancelaste). Para cortarlo unas fechas (viaje), usá "Pausar".' },
-      ...(isNew ? [] : [{ type: 'html', html: `<button type="button" class="btn sm" data-close-run="pause">⏸ ${r.pause && r.pause.to >= todayISO() ? 'Cambiar o quitar la pausa' : 'Pausar por unas fechas (viaje, vacaciones…)'}</button>` }]),
-      { name: 'sure', label: 'Es seguro (llega sí o sí todos los meses, como un sueldo)', type: 'checkbox', value: isSure(r), full: true, showIf: (v) => v.type === 'ingreso' },
-      { name: 'countInPlan', label: 'Contarlo en "Hoy podés gastar" antes de que entre', type: 'checkbox', value: countsInPlan(r), full: true, showIf: (v) => v.type === 'ingreso',
-        hint: 'Si no es seguro, conviene dejarlo apagado: se suma recién cuando toques "Ya entró".' },
-      ...(isNew ? [] : [{ name: 'remove', label: 'Eliminar este fijo (los movimientos ya registrados quedan)', type: 'checkbox', full: true }]),
+      { name: 'accountId', label: 'Cuenta', type: 'select', value: r.accountId, options: accOpts },
+      { name: 'catGasto', label: 'Categoría', type: 'select', value: r.category || (kind0 === 'suscripcion' ? 'Suscripciones' : ''), options: catsOf('gasto').map((c) => [c, c]), showIf: isGasto },
+      { name: 'catIngreso', label: 'Categoría', type: 'select', value: r.category, options: catsOf('ingreso').map((c) => [c, c]), showIf: (v) => v.type === 'ingreso' },
+      { name: 'fund', label: 'Separar una parte cada mes', type: 'checkbox', value: r.fund !== false, full: true, showIf: (v) => v.freq === 'anual' && isGasto(v),
+        hint: 'Así el mes en que vence no se descalabra.' },
+      { name: 'sure', label: 'Es seguro (llega todos los meses)', type: 'checkbox', value: isSure(r), full: true, showIf: (v) => v.type === 'ingreso' },
+      // Pausa (viaje, vacaciones): sólo las suscripciones
+      ...(isNew ? [] : [{ name: 'pauseBox', type: 'html', html: pauseInfo, showIf: (v) => v.type === 'suscripcion' }]),
+      // Lo que se usa poco va en "Más opciones"
+      { name: 'more', label: 'Más opciones', type: 'checkbox', value: false, full: true },
+      { name: 'variable', label: 'El monto cambia cada mes', type: 'checkbox', value: !!r.variable, full: true, showIf: (v) => v.more && v.type === 'gasto' && v.freq !== 'semanal',
+        hint: 'Luz, agua, gas: se reserva el promedio y al pagar ponés lo que vino.' },
+      // Devengado: la factura de noviembre (luz, agua, gas) se paga a principios de diciembre → se separa en noviembre
+      { name: 'payNext', label: 'Se paga a principios del mes siguiente', type: 'checkbox', value: !!r.payNext, full: true, showIf: (v) => v.more && v.type === 'gasto' && v.freq === 'mensual',
+        hint: 'Ej.: la luz de noviembre que pagás el 1/12. El día de cobro es el del mes siguiente.' },
+      { name: 'countInPlan', label: 'Contarlo antes de que entre', type: 'checkbox', value: countsInPlan(r), full: true, showIf: (v) => v.more && v.type === 'ingreso',
+        hint: 'Si no es seguro, mejor apagado.' },
+      { name: 'active', label: 'Se repite', type: 'checkbox', value: repeats(r), full: true, showIf: (v) => v.more, hint: 'Desmarcalo si lo cancelaste.' },
+      ...(isNew ? [] : [{ name: 'remove', label: 'Eliminar (los movimientos ya registrados quedan)', type: 'checkbox', full: true, showIf: (v) => v.more }]),
     ],
-    // Al marcar / desmarcar "Es seguro", "Contarlo antes de que entre" lo sigue (lo podés cambiar después)
     onInput: (form, v, changed) => {
+      // Al marcar / desmarcar "Es seguro", "Contarlo antes de que entre" lo sigue (lo podés cambiar después)
       if (changed === 'sure' && form.elements.countInPlan) form.elements.countInPlan.checked = !!v.sure;
-      if (changed === 'variable' || changed === 'freq') { const lb = form.querySelector('[data-field="amount"] label'); if (lb) lb.textContent = v.variable && v.freq !== 'semanal' ? 'Monto aproximado' : 'Monto (cada vez)'; }
+      if (changed === 'variable' || changed === 'freq') { const lb = form.querySelector('[data-field="amount"] label'); if (lb) lb.textContent = v.variable && v.freq !== 'semanal' ? 'Monto aproximado' : 'Monto'; }
+      if (changed === 'type') {
+        const h = $('#recKindHint'); if (h) h.textContent = REC_KIND_HINT[v.type] || '';
+        if (form.elements.name) form.elements.name.placeholder = REC_NAME_PH[v.type] || '';
+        // Una suscripción sin categoría de suscripción: se propone "Suscripciones"
+        if (v.type === 'suscripcion' && form.elements.catGasto && !OPTIONAL_CATS.has(form.elements.catGasto.value)) form.elements.catGasto.value = 'Suscripciones';
+      }
     },
     onSubmit: (v) => {
       if (v.remove) { S.recurring = S.recurring.filter((x) => x !== r); tombstone(r.id); save(); render(); return; }
+      const type = v.type === 'ingreso' ? 'ingreso' : 'gasto', sub = v.type === 'suscripcion';
       const freq = FREQS.some(([f]) => f === v.freq) ? v.freq : 'mensual';
       const day = freq !== 'semanal' && v.day ? Number(v.day) : null;
       if (day != null && !(Number.isInteger(day) && day >= 1 && day <= 31)) return 'El día tiene que ser un número entero del 1 al 31.';
       if (!(v.amount > 0)) return 'El monto tiene que ser mayor a 0.';
       // Dos fijos con el mismo nombre se confunden entre sí (la app los reconoce por el nombre al registrar)
-      if (S.recurring.some((x) => x !== r && x.type === v.type && norm(x.name) === norm(v.name))) { const w = confirmOnce(`rec|${v.name}`, [`Ya tenés un fijo llamado "${v.name}".`]); if (w) return w; }
-      // (los mensuales se guardan igual que siempre: sin frecuencia)
-      const next = { type: v.type, name: v.name, amount: v.amount, currency: v.currency, accountId: v.accountId,
-        category: v.type === 'gasto' ? v.catGasto : v.catIngreso, day, countInPlan: v.type === 'ingreso' ? planChoice(v.countInPlan, v.sure) : undefined, active: !!v.active, sure: v.type === 'ingreso' ? !!v.sure : undefined,
+      if (S.recurring.some((x) => x !== r && x.type === type && norm(x.name) === norm(v.name))) { const w = confirmOnce(`rec|${v.name}`, [`Ya tenés un fijo llamado "${v.name}".`]); if (w) return w; }
+      // (los mensuales se guardan igual que siempre: sin frecuencia; "Más opciones" cerrado no cambia lo que ya tenía)
+      const variable = !sub && type === 'gasto' && freq !== 'semanal' && (v.more ? !!v.variable : !!r.variable);
+      const payNext = !sub && type === 'gasto' && freq === 'mensual' && (v.more ? !!v.payNext : !!r.payNext);
+      const next = { type, name: v.name, amount: v.amount, currency: v.currency, accountId: v.accountId,
+        category: type === 'gasto' ? v.catGasto : v.catIngreso, day, countInPlan: type === 'ingreso' ? planChoice(v.more ? v.countInPlan : countsInPlan(r), v.sure) : undefined,
+        active: v.more ? !!v.active : repeats(r), sure: type === 'ingreso' ? !!v.sure : undefined,
         freq: freq === 'mensual' ? undefined : freq, weekday: freq === 'semanal' ? Number(v.weekday) : undefined, month: freq === 'anual' ? Number(v.month) : undefined,
-        variable: v.variable && freq !== 'semanal' ? true : undefined,
-        payNext: v.payNext && freq === 'mensual' && v.type === 'gasto' ? true : undefined,
-        // (sólo se guarda si es distinto de lo que dice su categoría)
-        optional: v.type === 'gasto' && !!v.optional !== OPTIONAL_CATS.has(v.catGasto) ? !!v.optional : undefined,
-        fund: freq === 'anual' && v.type === 'gasto' && !v.fund ? false : undefined };
+        variable: variable || undefined, payNext: payNext || undefined,
+        // Suscripción = gasto opcional (sólo se guarda si es distinto de lo que dice su categoría)
+        optional: type === 'gasto' && sub !== OPTIONAL_CATS.has(v.catGasto) ? sub : undefined,
+        fund: freq === 'anual' && type === 'gasto' && !v.fund ? false : undefined };
       // Apartado: empieza el mes en que lo creás o lo volvés a prender (lo que ya estaba prendido sigue igual)
-      if (freq === 'anual' && v.type === 'gasto' && v.fund && (isNew || r.fund === false || freqOf(r) !== 'anual' || r.type !== 'gasto')) next.fundFrom = currentMonth();
+      if (freq === 'anual' && type === 'gasto' && v.fund && (isNew || r.fund === false || freqOf(r) !== 'anual' || r.type !== 'gasto')) next.fundFrom = currentMonth();
       // Al crear un fijo o cambiarle cuándo toca, sólo se registra solo desde el próximo vencimiento
       // (si el día de este mes ya pasó, ya lo tenés en tu saldo; marcalo a mano si hace falta)
       const whenChanged = isNew || day !== r.day || freq !== freqOf(r) || next.weekday !== r.weekday || next.month !== r.month || (next.active && !repeats(r)) || !!next.payNext !== !!r.payNext;
@@ -2631,6 +2655,7 @@ const GLOSSARY = [
   ['Separado', 'Plata que ya está descontada de lo que podés gastar porque es para pagos que todavía no hiciste.'],
   ['Vencido', 'Pasó la fecha y sigue sin pagar. Queda separado hasta que lo pagues, y el pago cuenta para el mes al que correspondía.'],
   ['Ganancia realizada', 'Lo que ganaste (o perdiste) en lo que ya vendiste: lo cobrado menos la comisión menos lo que te había costado (al precio promedio). La no realizada es la de lo que todavía tenés.'],
+  ['Suscripción', 'Un gasto que se repite pero no es obligatorio (gym, streaming, apps). Se puede pausar unas fechas (por ejemplo, un viaje) o cancelar.'],
   ['Interés / Recompensa', 'Lo que te paga una plataforma por tener un activo (Earn, staking, intereses). Suma unidades sin costo: no cambia tu precio promedio de compra ni lo invertido. Si no sabés cuánto fue, usá "Ajustar a saldo real" en el historial del activo.'],
   ['Apartado para gastos anuales', 'Un gasto que se paga una vez al año (seguro, matrícula, impuesto) se separa en partes iguales todos los meses. Cuando vence, la plata ya está juntada y ese mes no se descalabra. Se puede apagar en cada fijo anual.'],
   ['Acumulado sin gastar', 'Lo que gastaste de menos hasta ayer frente a un ritmo parejo del mes. Es sólo informativo: no cambia ningún cálculo.'],
@@ -6733,7 +6758,7 @@ function spendCardHTML() {
     <div class="small muted money" style="margin-top:6px">Gastos variables: llevás ${L(p.spent)} de ${L(Math.max(0, p.budget))} · ${p.daysLeft === 1 ? 'último día' : `quedan ${p.daysLeft} días`}</div>
     ${p.reserved > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Separado para pagos pendientes: <b class="money">${L(p.reserved)}</b></button>` : ''}
     ${p.fundSaving > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Apartado para gastos anuales: <b class="money">${L(p.fundSaving)}</b></button>` : ''}
-    ${p.pausedFree > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">⏸ Liberado por la pausa: <b class="money">${L(p.pausedFree)}</b> <span class="muted">(dale un destino: ej. el viaje)</span></button>` : ''}
+    ${p.pausedFree > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('calendar', 13)} Liberado por pausas: <b class="money">${L(p.pausedFree)}</b> <span class="muted">· dale un destino</span></button>` : ''}
     ${notCounted.length ? `<div class="small muted" style="margin-top:4px">Se suma cuando entre: ${notCounted.map((r) => esc(r.name)).join(', ')}</div>` : ''}
     <div class="spend-foot">
       <button class="link-btn" data-action="spendInfo">¿Cómo se calcula?</button>
@@ -6788,7 +6813,7 @@ function spendInfo() {
           const opt = p.items.fixed.filter((x) => x.opt), must = p.items.fixed.filter((x) => !x.opt);
           if (!opt.length) return detRow('− Fijos', p.fixed, p.items.fixed);
           const tot = (l) => l.filter((x) => x.state !== 'skip').reduce((s, x) => s + x.usd, 0);
-          return detRow('− Fijos obligatorios', tot(must), must) + detRow('− Fijos opcionales', tot(opt), opt);
+          return detRow('− Fijos', tot(must), must) + detRow('− Suscripciones', tot(opt), opt);
         })()}
         ${p.sched > 0 ? detRow('− Programados', p.sched, p.items.sched) : ''}
         ${laterSchedHTML(L)}
