@@ -408,10 +408,6 @@ body.locked .app, body.locked .fab, body.veiled .app, body.veiled .fab, body.vei
 .link-btn { border: 0; background: none; color: var(--accent); cursor: pointer; margin-top: 14px; font-size: 14px; }
 
 /* ---------- Hábito, próximos pagos, devaluación, cierre ---------- */
-.habit { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
-.habit .grow { flex: 1; }
-.habit-ico { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: color-mix(in srgb, #eb6834 16%, transparent); color: #eb6834; flex: none; }
-.habit.done .habit-ico { background: color-mix(in srgb, #0ca30c 16%, transparent); color: var(--good); }
 .list-row.soon .name { color: var(--text); }
 .warn-text { color: var(--warn-ink); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .warn-text { color: #fab219; } }
@@ -1088,3 +1084,26 @@ html:has(dialog[open]) body { overflow-x: hidden; touch-action: pan-y; }
 .q-sug-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; border: 1px dashed var(--accent); background: none; color: var(--text-2); font-size: 13px; cursor: pointer; max-width: 100%; }
 .q-sug-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-sug-btn b { color: var(--text); }
+
+/* Ayuda plegable: "¿Qué es esto?" (la explicación no ocupa lugar hasta que la pedís) */
+.help { margin-top: 10px; }
+.help > summary { list-style: none; display: inline-block; padding: 2px 0; font-size: 13px; color: var(--accent); cursor: pointer; }
+.help > summary::-webkit-details-marker { display: none; }
+.help[open] > summary { margin-bottom: 4px; }
+.ins-ico .ico { color: var(--text-2); }
+.tip-line .ico { vertical-align: -2px; color: var(--accent); }
+
+/* Cuentas como en el banco: un resumen arriba; cada cuenta se toca para ver su detalle y acciones */
+.acc-sum .sub { color: var(--text-2); }
+.acc-sum .hero-value { font-size: 32px; }
+.acc-sum-rows { display: grid; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--grid); }
+.acc-sum-rows > div { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.acc-tap { cursor: pointer; transition: border-color .15s, background .15s; }
+.acc-tap:hover { border-color: var(--accent); }
+.acc-tap:active { background: var(--surface-2); }
+.acc-go { color: var(--muted); display: grid; place-items: center; }
+.acc-act { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--grid); color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 13px 2px; }
+.acc-act:last-child { border-bottom: 0; }
+.acc-act .ico:first-child { color: var(--accent); }
+.acc-act .ico:last-child { color: var(--muted); }
+.rec-presets.in-form { margin-top: 0; }

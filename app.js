@@ -91,6 +91,8 @@ const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
 const BIO = IS_IOS ? 'Face ID' : 'huella';
 const BIO_ICON = IS_IOS ? 'faceid' : 'finger';
+// Explicación que no hace falta leer siempre: cerrada, se abre al tocar "¿Qué es esto?"
+const helpHTML = (html, label = '¿Qué es esto?') => `<details class="help"><summary>${label}</summary><div class="small muted">${html}</div></details>`;
 const icon = (name, size = 20) => `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 const paintIcons = (root = document) => $$('[data-icon]', root).forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
 
@@ -218,7 +220,7 @@ function defaultState() {
   return {
     version: 1,
     settings: {
-      localCurrency: 'BOB', displayCurrency: 'USD', arsRateType: 'bolsa', bobRateType: 'oficial', autoRates: true,
+      localCurrency: 'BOB', displayCurrency: 'LOCAL', arsRateType: 'bolsa', bobRateType: 'oficial', autoRates: true,
       rates: { USD: 1 }, ratesUpdated: null, finnhubKey: '', lastRefresh: null,
       lastBackup: null, privacy: false, view: 'resumen', txMonth: '', txAccount: '',
       aiKey: '', defaultAccountId: '', blendApy: null, blendUpdated: null, twelveKey: '',
@@ -1095,9 +1097,9 @@ function unusedAccounts() {
   return S.accounts.some((a) => a.type !== 'credito' && !list.includes(a)) ? list : list.filter((a) => a.type === 'credito');
 }
 
-function viewCuentas() {
-  const groups = Object.entries(ACCOUNT_TYPES).map(([k, info]) => [k, info, S.accounts.filter((a) => a.type === k)]).filter(([, , list]) => list.length);
-  const card = (a) => {
+/* Tarjeta de una cuenta. En la lista se toca para abrir su detalle (como en la app del banco);
+   en el detalle (detail = true) va arriba de las acciones */
+function accCardHTML(a, detail = false) {
     const isCredit = a.type === 'credito';
     const bal = Number(a.balance) || 0;
     const usdEq = a.currency !== 'USD' ? `<div class="muted small money">≈ ${fmtIn(toUSD(bal, a.currency), 'USD')}</div>` : '';
@@ -1110,39 +1112,55 @@ function viewCuentas() {
         <span>Cierre / vencimiento</span><span>${a.closingDay ? 'día ' + esc(a.closingDay) : '—'} / ${a.dueDay ? 'día ' + esc(a.dueDay) : '—'}</span></div>
         ${lim ? `<div class="meter" data-tip="${esc(`Usado: ${fmtPct((bal / lim) * 100, false)} del límite`)}"><div style="width:${Math.min(100, Math.max(0, (bal / lim) * 100))}%"></div></div>` : ''}`;
     }
-    return `<section class="card acc-card">
+    return `<section class="card acc-card ${detail ? 'acc-detail' : 'acc-tap'}" ${detail ? '' : `data-action="accOpen" data-id="${a.id}" role="button" tabindex="0"`}>
       <div class="acc-top"><div class="acc-ico">${accIcon(a)}</div>
-        <div style="flex:1;min-width:0"><div class="name" style="font-weight:600">${esc(a.name)}</div>
-        <div class="muted small">${esc(a.institution || 'Sin entidad')}${a.last4 ? ' · •••• ' + esc(a.last4) : ''} · ${esc(a.currency)}</div></div></div>
+        <div style="flex:1;min-width:0">${detail ? '' : `<div class="name" style="font-weight:600">${esc(a.name)}</div>`}
+        <div class="muted small">${a.institution ? `${esc(a.institution)} · ` : ''}${a.last4 ? '•••• ' + esc(a.last4) + ' · ' : ''}${esc(curLabel(a.currency))}</div></div>
+        ${detail ? '' : `<span class="acc-go">${icon('right', 18)}</span>`}</div>
       <div><div class="muted small">${isCredit ? 'Deuda actual' : 'Saldo'}</div>
         <div class="acc-bal money ${isCredit && bal > 0 ? 'down' : ''}">${fmtIn(bal, a.currency)}</div>${usdEq}</div>
       ${extra}
       ${!isCredit && effectiveApy(a) > 0 ? `<div class="apy-line">${icon('trending', 14)} <b>${fmtNum(effectiveApy(a), 2)}% APY</b>${a.apySource === 'blend' ? ' · automático' : ''}
         <span class="muted money">· ~${fmtIn(bal * effectiveApy(a) / 100 / 12, a.currency)}/mes</span></div>` : ''}
       ${feeLineHTML(a)}
-      ${a.notes ? `<div class="muted small">${esc(a.notes)}</div>` : ''}
-      <div class="row-actions" style="justify-content:flex-start">
-        <button class="btn sm" data-action="setBalance" data-id="${a.id}">${isCredit ? 'Actualizar deuda' : 'Actualizar saldo'}</button>
-        <button class="btn sm" data-action="accMovs" data-id="${a.id}">Movimientos</button>
-        ${isCredit ? `<button class="btn sm" data-action="payCard" data-id="${a.id}">Pagar</button>` : `<button class="btn sm" data-action="transferFrom" data-id="${a.id}">${icon('swap', 14)} Pasar</button>`}
-        <button class="btn sm ghost" data-action="editAccount" data-id="${a.id}">Editar</button>
-        <button class="btn sm ghost danger" data-action="delAccount" data-id="${a.id}" title="Eliminar">✕</button>
-      </div></section>`;
-  };
-  const t = totals();
+      ${detail && a.notes ? `<div class="muted small">${esc(a.notes)}</div>` : ''}
+    </section>`;
+}
+// Detalle de una cuenta (hoja que se abre encima): su saldo y lo que podés hacer con ella
+function viewCuenta() {
+  const a = byId(S.accounts, S.settings.accId);
+  if (!a) return '<div class="empty">Esta cuenta ya no existe.</div>';
+  const isCredit = a.type === 'credito';
+  const row = (action, ico, label) => `<button type="button" class="list-row acc-act" data-action="${action}" data-id="${a.id}">${icon(ico, 18)}<span class="grow">${label}</span>${icon('right', 16)}</button>`;
+  return `${accCardHTML(a, true)}
+  <section class="card"><div class="list">
+    ${row('setBalance', 'edit', isCredit ? 'Actualizar deuda' : 'Actualizar saldo')}
+    ${row('accMovs', 'list', 'Ver movimientos')}
+    ${isCredit ? row('payCard', 'card', 'Pagar la tarjeta') : row('transferFrom', 'swap', 'Pasar plata a otra cuenta')}
+    ${row('editAccount', 'settings', 'Editar la cuenta')}
+  </div></section>
+  <button type="button" class="btn ghost danger wide" data-action="delAccount" data-id="${a.id}">Eliminar cuenta</button>`;
+}
+function viewCuentas() {
+  const groups = Object.entries(ACCOUNT_TYPES).map(([k, info]) => [k, info, S.accounts.filter((a) => a.type === k)]).filter(([, , list]) => list.length);
+  const card = (a) => accCardHTML(a);
+  const t = totals(), other = dispCur() === 'USD' ? S.settings.localCurrency : 'USD';
+  // Un solo número; la deuda y el neto, sólo si tenés tarjetas de crédito con saldo
   return `
-  <div class="tiles">
-    ${tile('Liquidez total', fmtMoney(t.liquid), 'Todo menos tarjetas de crédito')}
-    ${tile('Deuda de tarjetas', fmtMoney(t.debt), 'Suma de tarjetas de crédito')}
-    ${tile('Liquidez neta', fmtMoney(t.liquid - t.debt), 'Liquidez − deudas')}
-    ${tile('Cuentas', String(S.accounts.length), `${groups.length} tipo(s)`)}
-  </div>
+  <section class="card acc-sum">
+    <div class="label">Tenés en tus cuentas</div>
+    <div class="hero-value money">${fmtMoney(t.liquid)}</div>
+    <div class="sub"><span class="money">≈ ${fmtMoney(t.liquid, { cur: other })}</span></div>
+    ${t.debt > 0.004 ? `<div class="acc-sum-rows">
+      <div><span class="muted">Debés en tarjetas</span><b class="money down">−${fmtMoney(t.debt)}</b></div>
+      <div><span class="muted">Te queda</span><b class="money">${fmtMoney(t.liquid - t.debt)}</b></div></div>` : ''}
+  </section>
   ${unusedAccounts().length ? `<div class="banner">Tenés ${unusedAccounts().length} cuenta(s) que nunca usaste: <b>${unusedAccounts().map((a) => esc(a.name)).join(", ")}</b>. <a href="#" data-action="cleanAccounts">Quitarlas</a></div>` : ""}
-  <div class="toolbar"><span class="muted small">Por seguridad guardá sólo los últimos 4 dígitos de cada tarjeta.</span><span class="spacer"></span>
+  <div class="toolbar"><span class="spacer"></span>
     <button class="btn primary" data-action="addAccount">+ Agregar cuenta o tarjeta</button></div>
   ${groups.map(([k, info, list]) => `<div class="acc-group"><h3>${info.label}</h3><div class="acc-grid">${list.map(card).join('')}</div></div>`).join('')
     || '<div class="empty">No tenés cuentas cargadas.</div>'}
-  <a href="#" class="link-row" data-action="go" data-id="prestamos">${icon('handshake', 18)}<span>Préstamos</span><span class="spacer"></span>${loanCountLabel()}${icon('right', 18)}</a>`;
+  ${S.loans.length ? `<a href="#" class="link-row" data-action="go" data-id="prestamos">${icon('handshake', 18)}<span>Préstamos</span><span class="spacer"></span>${loanCountLabel()}${icon('right', 18)}</a>` : ''}`;
 }
 
 /* ---------------- Ingresos y gastos fijos ----------------
@@ -1841,12 +1859,11 @@ function recurringHTML(month) {
   const inc = on.filter((r) => r.type === 'ingreso').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
   const out = on.filter((r) => r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
   const avg = on.some((r) => freqOf(r) !== 'mensual');
-  return `<div class="small muted" style="margin-bottom:6px">La casilla marcada = se repite (cada mes, semana o año).</div>
-    <div class="list">${on.filter((r) => !isOptional(r)).map((r) => recurringRowHTML(r, month)).join('') || (on.length ? '' : '<div class="empty">Ninguno marcado para repetirse.</div>')}</div>
+  return `<div class="list">${on.filter((r) => !isOptional(r)).map((r) => recurringRowHTML(r, month)).join('') || (on.length ? '' : '<div class="empty">Ninguno marcado para repetirse.</div>')}</div>
     ${on.some(isOptional) ? `<div class="rec-sub">Suscripciones</div><div class="list">${on.filter(isOptional).map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
     ${on.length ? `<div class="small muted" style="margin-top:10px">Cada mes${avg ? ' (en promedio)' : ''}: entran <b class="money">${fmtMoney(inc)}</b>, salen <b class="money">${fmtMoney(out)}</b> → te quedan <b class="money">${fmtMoney(inc - out)}</b>.</div>` : ''}
     ${off.length ? `<div class="rec-sub">Guardados (no se repiten)</div><div class="list">${off.map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
-    ${presets}`;
+    ${on.length || off.length ? helpHTML('La casilla marcada = se repite (cada mes, semana o año). Desmarcala si lo cancelaste: queda guardado y los pagos anteriores no cambian.') : ''}`;
 }
 
 // Tipo de un fijo para el formulario: ingreso, gasto fijo (obligatorio) o suscripción (gym, streaming…: se puede pausar o cancelar).
@@ -1868,6 +1885,8 @@ function recurringForm(r, preset = null) {
   openForm({
     title: isNew ? 'Nuevo fijo' : r.name,
     fields: [
+      // Nuevo y en blanco: atajos para no escribir (Sueldo, Alquiler, Luz…)
+      ...(isNew && !preset ? [{ type: 'html', html: recPresetChipsHTML() }] : []),
       { name: 'type', label: 'Tipo', type: 'select', value: kind0, options: REC_KINDS, full: true },
       { type: 'html', html: `<div class="hint rec-kind-hint" id="recKindHint">${REC_KIND_HINT[kind0]}</div>` },
       { name: 'name', label: 'Nombre', value: r.name, required: true, placeholder: REC_NAME_PH[kind0], full: true },
@@ -1955,6 +1974,19 @@ function recurringForm(r, preset = null) {
   if (fm) fm.dataset.recId = isNew ? '' : r.id;
 }
 
+// Atajos del formulario "+ Fijo": los que todavía no tenés
+function recPresetChipsHTML() {
+  const list = RECURRING_PRESETS.map((p, i) => [p, i]).filter(([p]) => !S.recurring.some((r) => norm(r.name) === norm(p.name)));
+  return list.length ? `<div class="rec-presets in-form">${list.map(([p, i]) => `<button type="button" class="chip ${p.type}" data-rec-preset="${i}">${p.type === 'ingreso' ? '+' : '−'} ${esc(p.name)}</button>`).join('')}</div>` : '';
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('#dlgForm [data-rec-preset]');
+  if (!b) return;
+  const p = RECURRING_PRESETS[Number(b.dataset.recPreset)];
+  if (!p) return;
+  $('#dlg').close();
+  setTimeout(() => recurringForm(null, { ...p }), 60);
+});
 // Desde el formulario de un fijo: abrir "Pausar" (el formulario se cierra sin guardar)
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('#dlgForm [data-close-run="pause"]');
@@ -2042,8 +2074,8 @@ function kindSplitHTML(a) {
   const pct = (v) => fmtPct((v / total) * 100, false);
   return `<section class="card"><div class="card-head"><h2>Fijos, variables y ocasionales</h2><span class="muted small">${a.n === 1 ? 'este mes' : 'promedio por mes'}</span></div>
     <div class="stack">${KINDS.filter(([k]) => s[k] > 0).map(([k, label, , c]) => `<div style="flex:${s[k]};background:var(--c${c})" data-tip="${esc(`<b>${label}</b><br>${fmtMoney(s[k])} · ${pct(s[k])}`)}"></div>`).join('')}</div>
-    <div class="kind-rows">${KINDS.map(([k, label, hint, c]) => `<button class="kind-row" data-action="txKindGo" data-id="${k}"><i class="swatch" style="background:var(--c${c})"></i><span class="kind-name"><b>${label}</b><small class="muted">${hint}</small></span><span class="v"><span class="money">${fmtMoney(s[k])}</span> <span class="muted small">${pct(s[k])}</span></span></button>`).join('')}</div>
-    <div class="small muted" style="margin-top:10px">No son categorías aparte: un gasto cuenta como <b>fijo</b> cuando lo pagás desde Fijos, como <b>ocasional</b> cuando viene de Programados, y todo lo demás es <b>variable</b> (lo que podés ajustar día a día). Tocá un tipo para ver sus movimientos.</div></section>`;
+    <div class="kind-rows">${KINDS.filter(([k]) => s[k] > 0.004).map(([k, label, hint, c]) => `<button class="kind-row" data-action="txKindGo" data-id="${k}"><i class="swatch" style="background:var(--c${c})"></i><span class="kind-name"><b>${label}</b><small class="muted">${hint}</small></span><span class="v"><span class="money">${fmtMoney(s[k])}</span> <span class="muted small">${pct(s[k])}</span></span></button>`).join('')}</div>
+    ${helpHTML('No son categorías aparte: un gasto cuenta como <b>fijo</b> cuando lo pagás desde Fijos, como <b>ocasional</b> cuando viene de Programados, y todo lo demás es <b>variable</b> (lo que podés ajustar día a día). Tocá un tipo para ver sus movimientos.')}</section>`;
 }
 const monthEndISO = (m) => `${m}-${String(daysInMonth(m)).padStart(2, '0')}`;
 const schedPending = () => (S.scheduled || []).filter((s) => !schedTx(s)).sort((a, b) => a.date.localeCompare(b.date));
@@ -3115,10 +3147,10 @@ function analyze(n, txs) {
 
 function savingsStatus(rate) {
   if (rate == null) return null;
-  if (rate < 0) return { tone: 'critical', icon: '⛔', label: 'Gastás más de lo que ganás' };
+  if (rate < 0) return { tone: 'critical', icon: '⚠', label: 'Gastás más de lo que ganás' };
   if (rate < 10) return { tone: 'warning', icon: '⚠', label: 'Ahorro bajo' };
   if (rate < 20) return { tone: 'good', icon: '✓', label: 'Bien' };
-  return { tone: 'good', icon: '★', label: 'Excelente' };
+  return { tone: 'good', icon: '✓', label: 'Excelente' };
 }
 const statusPill = (s) => (s ? `<span class="status ${s.tone}">${s.icon} ${s.label}</span>` : '');
 
@@ -3152,28 +3184,28 @@ function insightsFor(a) {
   const fm = (v) => `<span class="money">${fmtMoney(v)}</span>`;
   const pc = (v) => fmtPct(v, false);
   if (a.rate != null) {
-    if (a.rate < 0) out.push(['⛔', 'Estás gastando más de lo que ingresás', `En promedio salen ${fm(-a.saving)} por mes más de lo que entra. Lo primero es frenar los gustos hasta volver a positivo.`]);
-    else if (a.rate < 20) out.push(['✓', `Ahorrás el ${pc(a.rate)} de tus ingresos`, `Lo recomendado es al menos 20%. Te faltan ${fm(a.income * 0.2 - a.saving)} por mes para llegar.`]);
-    else out.push(['★', `Ahorrás el ${pc(a.rate)} de tus ingresos`, 'Estás por encima del 20% recomendado. ¡Muy bien!']);
+    if (a.rate < 0) out.push(['alert', 'Estás gastando más de lo que ingresás', `En promedio salen ${fm(-a.saving)} por mes más de lo que entra. Lo primero es frenar los gustos hasta volver a positivo.`]);
+    else if (a.rate < 20) out.push(['check', `Ahorrás el ${pc(a.rate)} de tus ingresos`, `Lo recomendado es al menos 20%. Te faltan ${fm(a.income * 0.2 - a.saving)} por mes para llegar.`]);
+    else out.push(['sparkle', `Ahorrás el ${pc(a.rate)} de tus ingresos`, 'Estás por encima del 20% recomendado. ¡Muy bien!']);
   } else {
-    out.push(['ℹ', 'No registraste ingresos en el período', 'Cargá tus ingresos (sueldo, freelance, etc.) para calcular cuánto ahorrás.']);
+    out.push(['alert', 'No registraste ingresos en el período', 'Cargá tus ingresos (sueldo, freelance, etc.) para calcular cuánto ahorrás.']);
   }
   if (a.byCat.length) {
     const [c, v] = a.byCat[0];
-    out.push(['🥇', `Tu mayor gasto es ${esc(c)}`, `Es el ${pc((v / a.expense) * 100)} de todo lo que gastás (${fm(v)} por mes).`]);
+    out.push(['pie', `Tu mayor gasto es ${esc(c)}`, `Es el ${pc((v / a.expense) * 100)} de todo lo que gastás (${fm(v)} por mes).`]);
   }
   const wants = a.byCat.filter(([c]) => !isNeed(c)).reduce((s, [, v]) => s + v, 0);
   if (a.income > 0 && (wants / a.income) * 100 > 30) {
-    out.push(['⚠', `Los gustos se llevan el ${pc((wants / a.income) * 100)} de tus ingresos`, 'La regla 50/30/20 sugiere no pasar del 30%. Es el primer lugar donde recortar.']);
+    out.push(['alert', `Los gustos se llevan el ${pc((wants / a.income) * 100)} de tus ingresos`, 'La regla 50/30/20 sugiere no pasar del 30%. Es el primer lugar donde recortar.']);
   }
   if (a.prevK > 0) {
     a.byCat.filter(([c, v]) => { const p = a.prevByCat[c]; return p > 0 && v > p * 1.15 && v - p > a.expense * 0.02; })
       .slice(0, 2)
-      .forEach(([c, v]) => out.push(['📈', `${esc(c)} subió ${fmtPct((v / a.prevByCat[c] - 1) * 100)}`, `Pasaste de ${fm(a.prevByCat[c])} a ${fm(v)} por mes comparado con el período anterior.`]));
+      .forEach(([c, v]) => out.push(['trending', `${esc(c)} subió ${fmtPct((v / a.prevByCat[c] - 1) * 100)}`, `Pasaste de ${fm(a.prevByCat[c])} a ${fm(v)} por mes comparado con el período anterior.`]));
   }
   const interest = a.byCat.find(([c]) => c === INTEREST)?.[1] || 0;
-  if (interest > 0) out.push(['💳', 'Estás pagando intereses de tarjeta', `${fm(interest)} por mes (${fm(interest * 12)} al año). Pagar el total del resumen es el ahorro más fácil de todos.`]);
-  if (a.small.count >= 8) out.push(['🐜', `Hacés unos ${Math.round(a.small.count)} gastos chicos por mes`, `Compras de hasta ${fmtIn(antLimitLocal(), S.settings.localCurrency)} que suman ${fm(a.small.total)} por mes (${fm(a.small.total * 12)} al año). Los "gastos hormiga" son los más fáciles de recortar.`]);
+  if (interest > 0) out.push(['card', 'Estás pagando intereses de tarjeta', `${fm(interest)} por mes (${fm(interest * 12)} al año). Pagar el total del resumen es el ahorro más fácil de todos.`]);
+  if (a.small.count >= 8) out.push(['cash', `Hacés unos ${Math.round(a.small.count)} gastos chicos por mes`, `Compras de hasta ${fmtIn(antLimitLocal(), S.settings.localCurrency)} que suman ${fm(a.small.total)} por mes (${fm(a.small.total * 12)} al año). Los "gastos hormiga" son los más fáciles de recortar.`]);
   if (a.expense > 0) {
     const t = totals();
     // El mismo fondo de emergencia que Mi plan y "Te alcanza para"
@@ -3181,25 +3213,25 @@ function insightsFor(a) {
     const monthly = F.monthly > 0 ? F.monthly : a.expense;
     const cover = F.usd / monthly;
     if (F.goal > 0) {
-      if (F.usd < F.goal) out.push(['🛟', 'Completá tu fondo de emergencia', `Tenés ${fm(F.usd)} de tu meta de ${fm(F.goal)} (${pc((F.usd / F.goal) * 100)}): cubre ${fmtNum(cover, 1)} meses de gastos. Completalo antes de invertir más.`]);
-      else out.push(['🛟', 'Fondo de emergencia completo', `Llegaste a tu meta de ${fm(F.goal)}: cubre ${fmtNum(cover, 1)} meses de gastos.`]);
-    } else if (cover < 3) out.push(['🛟', 'Tu fondo de emergencia es corto', `Tu fondo de emergencia (${fm(F.usd)}) cubre ${fmtNum(cover, 1)} meses de gastos. Lo ideal son 3 a 6 meses: entre ${fm(monthly * 3)} y ${fm(monthly * 6)}. Poné tu meta en Mi plan.`]);
-    else out.push(['🛟', 'Fondo de emergencia cubierto', `Tu fondo de emergencia (${fm(F.usd)}) cubre ${fmtNum(cover, 1)} meses de gastos (lo ideal son 3 a 6).`]);
-    if (t.debt > 0 && a.income > 0 && t.debt > a.income * 0.3) out.push(['💳', 'Deuda de tarjeta alta', `Debés ${fm(t.debt)}, el ${pc((t.debt / a.income) * 100)} de tu ingreso mensual.`]);
+      if (F.usd < F.goal) out.push(['shield', 'Completá tu fondo de emergencia', `Tenés ${fm(F.usd)} de tu meta de ${fm(F.goal)} (${pc((F.usd / F.goal) * 100)}): cubre ${fmtNum(cover, 1)} meses de gastos. Completalo antes de invertir más.`]);
+      else out.push(['shield', 'Fondo de emergencia completo', `Llegaste a tu meta de ${fm(F.goal)}: cubre ${fmtNum(cover, 1)} meses de gastos.`]);
+    } else if (cover < 3) out.push(['shield', 'Tu fondo de emergencia es corto', `Tu fondo de emergencia (${fm(F.usd)}) cubre ${fmtNum(cover, 1)} meses de gastos. Lo ideal son 3 a 6 meses: entre ${fm(monthly * 3)} y ${fm(monthly * 6)}. Poné tu meta en Mi plan.`]);
+    else out.push(['shield', 'Fondo de emergencia cubierto', `Tu fondo de emergencia (${fm(F.usd)}) cubre ${fmtNum(cover, 1)} meses de gastos (lo ideal son 3 a 6).`]);
+    if (t.debt > 0 && a.income > 0 && t.debt > a.income * 0.3) out.push(['card', 'Deuda de tarjeta alta', `Debés ${fm(t.debt)}, el ${pc((t.debt / a.income) * 100)} de tu ingreso mensual.`]);
   }
-  if (a.saving > 0) out.push(['🎯', 'Si seguís a este ritmo', `En 12 meses juntás ${fm(a.saving * 12)}.`]);
+  if (a.saving > 0) out.push(['target', 'Si seguís a este ritmo', `En 12 meses juntás ${fm(a.saving * 12)}.`]);
   return out;
 }
 
 function incomeIdeas(a) {
   const ideas = [];
-  if (a.incomeCats.length <= 1) ideas.push(['🧩', 'Sumá una segunda fuente de ingresos', 'Hoy dependés de una sola. Aunque sea chica, una segunda fuente te da colchón.']);
-  ideas.push(['💼', 'Freelance o trabajos puntuales', 'Ofrecé lo que ya sabés hacer (diseño, clases, Excel, idiomas, reparaciones) en tus tiempos libres.']);
-  ideas.push(['📦', 'Vendé lo que no usás', 'Ropa, tecnología o muebles parados son plata inmovilizada.']);
-  ideas.push(['🤝', 'Negociá tu sueldo', 'Llevá datos de cuánto se paga tu puesto en el mercado y tus logros del último año.']);
+  if (a.incomeCats.length <= 1) ideas.push(['plus', 'Sumá una segunda fuente de ingresos', 'Hoy dependés de una sola. Aunque sea chica, una segunda fuente te da colchón.']);
+  ideas.push(['briefcase', 'Freelance o trabajos puntuales', 'Ofrecé lo que ya sabés hacer (diseño, clases, Excel, idiomas, reparaciones) en tus tiempos libres.']);
+  ideas.push(['bag', 'Vendé lo que no usás', 'Ropa, tecnología o muebles parados son plata inmovilizada.']);
+  ideas.push(['handshake', 'Negociá tu sueldo', 'Llevá datos de cuánto se paga tu puesto en el mercado y tus logros del último año.']);
   const payers = S.holdings.filter((h) => ['etf', 'accion'].includes(h.assetType) && Number(h.quantity) > 0);
   if (payers.length && !a.incomeCats.includes('Dividendos')) {
-    ideas.push(['🧾', 'Registrá tus dividendos', 'Algunas acciones y ETF pagan dividendos: si recibís, cargalos como ingreso "Dividendos" para verlos acá.']);
+    ideas.push(['receipt', 'Registrá tus dividendos', 'Algunas acciones y ETF pagan dividendos: si recibís, cargalos como ingreso "Dividendos" para verlos acá.']);
   }
   return ideas;
 }
@@ -3273,7 +3305,7 @@ function planHTML(a) {
     <div class="list">${p.rows.map((r) => `<div class="plan-row">
       <div class="plan-top"><b>${esc(r.c)}</b><b class="money up">−${R(r.cut)}</b></div>
       <div class="small muted money">Gastaste ${R(r.v)} → que sean ${R(r.newV)}</div>
-      ${r.tip ? `<div class="small" style="color:var(--text-2)">💡 ${esc(r.tip)}</div>` : ''}</div>`).join('')}</div>
+      ${r.tip ? `<div class="small tip-line" style="color:var(--text-2)">${icon('sparkle', 14)} ${esc(r.tip)}</div>` : ''}</div>`).join('')}</div>
     ${ok ? `<div class="safe-line ok">${icon('check', 16)}<span>Con esto ahorrás los ${R(p.target)}.</span></div>`
       : `<div class="banner" style="margin-top:10px">Con esto ahorrás <b class="money">${R(p.achieved)}</b> de los ${R(p.target)}. Para los <b class="money">${R(p.remaining)}</b> que faltan, bajá un poco el % o buscá ganar algo más.</div>`}
     <button class="btn primary wide" style="margin-top:12px" data-action="applyPlan">Poner estos límites</button>
@@ -3305,7 +3337,7 @@ function budgetHTML(txs) {
     const spent = ms.byCat[c] || 0;
     // Gastos fijos (se pagan una vez al mes) no se proyectan
     const proj = FIXED.has(c) ? spent : (spent / day) * dim;
-    const st = spent >= lim ? { tone: 'critical', icon: '⛔', label: 'Excedido' }
+    const st = spent >= lim ? { tone: 'critical', icon: '⚠', label: 'Excedido' }
       : proj > lim ? { tone: 'warning', icon: '⚠', label: 'En riesgo' } : { tone: 'good', icon: '✓', label: 'En camino' };
     const used = lim ? Math.min(100, (spent / lim) * 100) : 100;
     return `<div class="budget-row">
@@ -3342,7 +3374,7 @@ function periodBarHTML(a, n) {
   </div>`;
 }
 
-const insightList = (items) => `<div class="insights">${items.map(([ico, title, text]) => `<div class="insight"><span class="ins-ico">${ico}</span><div><b>${title}</b><div class="small" style="color:var(--text-2)">${text}</div></div></div>`).join('')}</div>`;
+const insightList = (items) => `<div class="insights">${items.map(([ico, title, text]) => `<div class="insight"><span class="ins-ico">${ICONS[ico] ? icon(ico, 18) : ico}</span><div><b>${title}</b><div class="small" style="color:var(--text-2)">${text}</div></div></div>`).join('')}</div>`;
 const DISCLAIMER = '<p class="muted small" style="margin:0">Son sugerencias generales, no asesoramiento financiero profesional.</p>';
 
 // Qué hay dentro de "Otros" (por lo que escribiste en "¿Qué fue?"), con tus notas
@@ -3402,7 +3434,7 @@ function rule503020HTML(a) {
       ${row('Gustos', '--c2', W, 30, false, catItems(wants))}
       ${row('Ahorro', '--c3', a.saving, 20, true, saveItems)}
     </div>
-    <div class="small muted" style="margin-top:10px">Es una guía: de lo que te entra, hasta la mitad para lo necesario, hasta un 30% para gustos y al menos un 20% para ahorrar. La raya marca el ideal; tocá cada parte para ver de qué está hecha.</div>
+    ${helpHTML('Es una guía: de lo que te entra, hasta la mitad para lo necesario, hasta un 30% para gustos y al menos un 20% para ahorrar. La raya marca el ideal; tocá cada parte para ver de qué está hecha.')}
     <div style="margin-top:6px">${change}</div></section>`;
 }
 
@@ -4953,30 +4985,6 @@ function streak() {
   return n;
 }
 
-function bestStreak() {
-  const days = [...activeDays()].sort();
-  let best = 0, cur = 0, prev = null;
-  for (const d of days) {
-    cur = prev && (Date.parse(d) - Date.parse(prev)) / 864e5 === 1 ? cur + 1 : 1;
-    best = Math.max(best, cur);
-    prev = d;
-  }
-  return best;
-}
-
-function habitHTML() {
-  const today = todayISO();
-  const doneToday = activeDays().has(today);
-  const n = streak();
-  const late = new Date().getHours() >= 19;
-  return `<div class="habit ${doneToday ? 'done' : ''}">
-    <span class="habit-ico">${icon('flame', 20)}</span>
-    <div class="grow"><b>${n} ${n === 1 ? 'día seguido' : 'días seguidos'} registrando</b>
-      <div class="small muted">${doneToday ? 'Hoy ya registraste ✓' : late ? '¿Registraste lo de hoy?' : 'Registrá lo de hoy para sumar un día'} · récord: ${Math.max(n, bestStreak())}</div></div>
-    ${doneToday ? '' : `<button class="btn sm" data-action="checkin">Hoy no gasté</button>`}
-  </div>`;
-}
-
 /* ---------------- Devaluación: tu plata frente al dólar ---------------- */
 
 
@@ -5098,23 +5106,6 @@ function daysUntil(iso) {
   return n < 0 ? `venció hace ${-n} día${n === -1 ? '' : 's'}` : n === 0 ? 'hoy' : n === 1 ? 'mañana' : `en ${n} días`;
 }
 
-function upcomingHTML() {
-  const items = upcomingItems(30);
-  if (!items.length) return '';
-  return `<section class="card"><div class="card-head" style="margin-bottom:6px"><h2>Próximos 30 días</h2><span class="muted small">pagos y cobros</span></div>
-    <div class="list">${items.slice(0, 8).map((it) => {
-      const soon = !it.undated && (it.overdue || Math.round((Date.parse(it.date) - Date.parse(todayISO())) / 864e5) <= 3);
-      const btn = it.recId ? `<button class="btn sm primary" data-action="payRecurring" data-id="${it.recId}${it.recMonth ? `|${it.recMonth}` : ''}">${it.type === 'ingreso' ? 'Ya entró' : 'Ya pagué'}</button>`
-        : it.accId ? `<button class="btn sm primary" data-action="payCard" data-id="${it.accId}">Pagar</button>`
-        : it.loanId ? `<button class="btn sm primary" data-action="loanPay" data-id="${it.loanId}">Registrar</button>`
-        : it.schedId ? `<button class="btn sm primary" data-action="paySched" data-id="${it.schedId}">Ya pagué</button>` : '';
-      return `<div class="list-row act ${soon && it.type === 'gasto' ? 'soon' : ''}">
-        <span class="acc-ico sm ${it.type === 'ingreso' ? 'in' : ''}">${icon(it.kind === 'Tarjeta' ? 'card' : it.kind === 'Préstamo' ? 'handshake' : 'calendar', 16)}</span>
-        <div class="grow"><div class="name">${esc(it.name)}</div><div class="meta">${it.undated ? 'Fijo · pendiente este mes' : `${it.kind} · ` + `${fmtDate(it.date)} · <b class="${soon ? 'warn-text' : ''}">${daysUntil(it.date)}</b>`}</div></div>
-        <span class="money ${it.type === 'ingreso' ? 'up' : ''}">${it.type === 'ingreso' ? '+' : '−'}${fmtIn(it.amount, it.currency)}</span>${btn}</div>`;
-    }).join('')}</div></section>`;
-}
-
 // Aviso de pagos que vencen en 3 días o menos (o ya vencidos). Con la ✕ se oculta; vuelve si cambia algo
 // (otro pago que se acerca, o un día menos para el vencimiento).
 const dueSoonList = () => upcomingItems(3).filter((it) => it.type === 'gasto' && !it.undated);
@@ -5149,21 +5140,21 @@ function monthCloseHTML(m) {
   const days = [...activeDays()].filter((d) => d.startsWith(m)).length;
   const st = savingsStatus(rateM);
   const lines = [];
-  if (record != null) lines.push(saving > record + 0.005 ? ['★', `¡Nuevo récord! Superaste tu mejor mes (${fmtMoney(record)}).`]
-    : Math.abs(saving - record) <= 0.005 ? ['★', '¡Igualaste tu mejor mes!']
-    : ['🏁', `Tu mejor mes sigue siendo ${fmtMoney(record)}: te faltaron ${fmtMoney(record - saving)}.`]);
-  if ((prev.income || prev.expense) && Math.abs(saving - prevSaving) > 0.005) lines.push([saving >= prevSaving ? '📈' : '📉', `Ahorraste ${fmtMoney(Math.abs(saving - prevSaving))} ${saving >= prevSaving ? 'más' : 'menos'} que el mes anterior.`]);
-  if (cats.length) lines.push(['🥇', `Tu mayor gasto fue ${esc(cats[0][0])}: ${fmtMoney(cats[0][1])} (${fmtPct((cats[0][1] / ms.expense) * 100, false)}).`]);
-  if (over.length) lines.push(['⚠', `Te pasaste del presupuesto en ${over.map(([c]) => esc(c)).join(', ')}.`]);
-  lines.push(['🔥', `Registraste ${days} de ${daysInMonth(m)} días.`]);
-  for (const g of S.goals) { const M = goalMath(g, planNumbers()); lines.push(['🎯', `${esc(g.name)}: vas ${fmtNum(M.pct, 0)}% (${fmtMoney(M.current)} de ${fmtIn(g.target, g.currency)}).`]); }
+  if (record != null) lines.push(saving > record + 0.005 ? ['sparkle', `¡Nuevo récord! Superaste tu mejor mes (${fmtMoney(record)}).`]
+    : Math.abs(saving - record) <= 0.005 ? ['sparkle', '¡Igualaste tu mejor mes!']
+    : ['chart', `Tu mejor mes sigue siendo ${fmtMoney(record)}: te faltaron ${fmtMoney(record - saving)}.`]);
+  if ((prev.income || prev.expense) && Math.abs(saving - prevSaving) > 0.005) lines.push([saving >= prevSaving ? 'trending' : 'trending', `Ahorraste ${fmtMoney(Math.abs(saving - prevSaving))} ${saving >= prevSaving ? 'más' : 'menos'} que el mes anterior.`]);
+  if (cats.length) lines.push(['pie', `Tu mayor gasto fue ${esc(cats[0][0])}: ${fmtMoney(cats[0][1])} (${fmtPct((cats[0][1] / ms.expense) * 100, false)}).`]);
+  if (over.length) lines.push(['alert', `Te pasaste del presupuesto en ${over.map(([c]) => esc(c)).join(', ')}.`]);
+  lines.push(['flame', `Registraste ${days} de ${daysInMonth(m)} días.`]);
+  for (const g of S.goals) { const M = goalMath(g, planNumbers()); lines.push(['target', `${esc(g.name)}: vas ${fmtNum(M.pct, 0)}% (${fmtMoney(M.current)} de ${fmtIn(g.target, g.currency)}).`]); }
   return `<div class="close-grid">
       <div><span class="muted small">Ingresos</span><b class="money">${fmtMoney(ms.income)}</b></div>
       <div><span class="muted small">Gastos</span><b class="money">${fmtMoney(ms.expense)}</b></div>
       <div><span class="muted small">Ahorro</span><b class="money ${cls(saving)}">${fmtMoney(saving, { sign: true })}</b></div>
       <div><span class="muted small">Tasa de ahorro</span><b>${rateM != null ? fmtPct(rateM, false) : '—'}</b> ${statusPill(st)}</div>
     </div>
-    <div class="insights" style="margin-top:14px">${lines.map(([i, t]) => `<div class="insight"><span class="ins-ico">${i}</span><div class="small">${t}</div></div>`).join('')}</div>`;
+    <div class="insights" style="margin-top:14px">${lines.map(([i, t]) => `<div class="insight"><span class="ins-ico">${ICONS[i] ? icon(i, 18) : i}</span><div class="small">${t}</div></div>`).join('')}</div>`;
 }
 
 function showMonthClose(m) {
@@ -7123,7 +7114,7 @@ function spendCardHTML() {
     : `<button class="spend-main" data-action="spendInfo">
       <div class="label">Hoy podés gastar</div>
       <div class="spend-value money ${tone}">${L(val)}</div>
-      <div class="saved-line ${saved.usd > 0.004 ? '' : 'zero'}" ${saved.estimated ? 'title="Incluye días estimados (sin presupuesto guardado ese día)"' : ''}>Acumulado sin gastar: <b class="money">${L(saved.usd)}</b></div>
+      ${saved.usd > 0.004 ? `<div class="saved-line" ${saved.estimated ? 'title="Incluye días estimados (sin presupuesto guardado ese día)"' : ''}>Acumulado sin gastar: <b class="money">${L(saved.usd)}</b></div>` : ''}
       ${overMonth ? '<div class="over-note">Te pasaste del mes</div>' : overToday ? '<div class="over-note">Te pasaste hoy · mañana se reparte lo que queda</div>' : ''}
     </button>`}
     <div class="meter"><div class="${tone}" style="width:${pct}%"></div></div>
@@ -7219,7 +7210,7 @@ function spendInfo() {
    Lo que registrás seguido (mismo detalle, categoría, monto y cuenta) aparece como botón:
    un toque y queda guardado, con "Deshacer" por si acaso. */
 
-function favorites(type, n = 6) {
+function favorites(type, n = 4) {
   const since = isoOf(Date.now() - 90 * 864e5);
   const groups = new Map();
   for (const t of S.transactions) {
@@ -7231,15 +7222,20 @@ function favorites(type, n = 6) {
     if (t.date >= g.last) { g.last = t.date; g.t = t; }
     groups.set(key, g);
   }
-  return [...groups.values()].filter((g) => g.n >= 2).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last)).slice(0, n).map((g) => g.t);
+  // Uno por nombre: si "Salteñas" aparece con dos montos, queda el que más usás (no dos botones iguales)
+  const seen = new Set();
+  return [...groups.values()].filter((g) => g.n >= 2).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last))
+    .filter((g) => { const k = `${g.t.type}|${norm(favLabel(g.t))}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, n).map((g) => g.t);
 }
 
+const favLabel = (t) => (t.note && t.note !== t.category ? t.note : shortCat(t.category));
 function favChipsHTML(type, attr = 'data-action="fav"') {
   const favs = favorites(type);
   if (!favs.length) return '';
   return `<div class="favs">${favs.map((t) => {
     const acc = S.accounts.find((a) => a.id === t.accountId);
-    const label = t.note && t.note !== t.category ? t.note : shortCat(t.category);
+    const label = favLabel(t);
     return `<button class="fav ${t.type}" ${attr} data-id="${t.id}">${catIcon(t.category, 16)}<span>${esc(label.length > 16 ? label.slice(0, 15) + '…' : label)}</span>
       <b class="money">${t.type === 'gasto' ? '−' : '+'}${fmtIn(t.amount, acc?.currency || 'USD')}</b></button>`;
   }).join('')}</div>`;
@@ -7274,7 +7270,7 @@ const VIEW_FN = {
   resumen: () => viewResumen(), movimientos: () => viewMovimientos(), plan: () => viewPlan(),
   fijos: () => viewFijos(), programados: () => viewProgramados(), presupuesto: () => viewPresupuesto(), metas: () => viewMetas(),
   cuentas: () => viewCuentas(), prestamos: () => viewPrestamos(), inversiones: () => viewInversiones(), dolar: () => viewDolar(),
-  viajes: () => viewViajes(),
+  viajes: () => viewViajes(), cuenta: () => viewCuenta(),
   pagos: () => viewPagos(), analisis: () => viewAnalisis(), consejos: () => viewConsejos(), informe: () => viewInforme(), miplan: () => viewMiPlan(), historial: () => viewHistorial(), respaldo: () => viewRespaldo(), ajustes: () => viewAjustes(),
 };
 
@@ -7425,7 +7421,8 @@ function fillSheetNow() {
   const d = $('#sheetDlg');
   if (!sheetView || !d?.open) return;
   const sh = $('#sheet'), y = sh.scrollTop;
-  const title = sheetView === 'historial' ? `Historial de ${esc(S.holdings.find((x) => x.id === S.settings.histId)?.symbol || '')}` : VIEWS[sheetView];
+  const title = sheetView === 'historial' ? `Historial de ${esc(S.holdings.find((x) => x.id === S.settings.histId)?.symbol || '')}`
+    : sheetView === 'cuenta' ? esc(byId(S.accounts, S.settings.accId)?.name || 'Cuenta') : VIEWS[sheetView];
   sh.innerHTML = `<div class="sheet-head"><h2>${title}</h2>
     <button type="button" class="q-icon" data-sheet-close aria-label="Cerrar">${icon('x', 18)}</button></div>${VIEW_FN[sheetView]()}`;
   sh.scrollTop = y;
@@ -9111,9 +9108,12 @@ const ACTIONS = {
     if (await confirmDlg('Eliminar cuenta', `¿Eliminar <b>${esc(a.name)}</b>?${n ? ` Tiene ${n} movimiento(s), que quedarán como “cuenta eliminada”.` : ''}`)) {
       // Sus movimientos guardan la moneda, así siguen sumando bien en los análisis
       for (const t of S.transactions) if (t.accountId === id && !t.currency) t.currency = a.currency;
-      S.accounts = S.accounts.filter((x) => x !== a); tombstone(a.id); snapshot(); save(); render();
+      S.accounts = S.accounts.filter((x) => x !== a); tombstone(a.id); snapshot(); save();
+      if (sheetView === 'cuenta' && $('#sheetDlg')?.open) $('#sheetDlg').close();
+      render(); toast(`${a.name}: eliminada`);
     }
   },
+  accOpen: (id) => { S.settings.accId = id; save(false); openSheet('cuenta'); },
   addTx: (type) => (type === 'transferencia' ? transferForm() : quickEntry(type)),
   transferFrom: (id) => transferForm(id),
   quick: (type) => quickEntry(type),
@@ -9248,7 +9248,7 @@ const ACTIONS = {
     }
   },
   fav: (id) => addFavorite(id),
-  checkin: () => { if (!S.checkins.includes(todayISO())) S.checkins.push(todayISO()); save(); render(); toast('Anotado: hoy sin gastos 💪'); },
+  checkin: () => { if (!S.checkins.includes(todayISO())) S.checkins.push(todayISO()); save(); render(); toast('Anotado: hoy sin gastos ✓'); },
   loanAdd: () => loanForm(),
   loanEdit: (id) => loanForm(byId(S.loans, id)),
   loanPay: (id) => loanPayForm(byId(S.loans, id)),
@@ -9379,11 +9379,11 @@ function bindEvents() {
   ['gesturestart', 'gesturechange'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
   $$('.seg button').forEach((b) => b.addEventListener('click', () => { S.settings.displayCurrency = b.dataset.cur; save(false); render(); }));
   $('#privacyBtn').addEventListener('click', () => { S.settings.privacy = !S.settings.privacy; save(false); render(); });
-  $('#refreshBtn').addEventListener('click', () => refreshAll());
-  $('#syncBtn').addEventListener('click', () => {
-    if (CloudSync.enabled()) CloudSync.sync({ quiet: false }).then(() => toast(CloudSync.status === 'error' ? CloudSync.error : 'Sincronizado ✓'));
+  // Un solo botón: precios y tipos de cambio + ponerse al día con tus otros dispositivos (si tenés la sincronización)
+  $('#refreshBtn').addEventListener('click', () => {
+    refreshAll();
+    if (CloudSync.enabled()) CloudSync.sync({ quiet: true }).then(() => { if (CloudSync.status === 'error') toast(CloudSync.error, 5000); });
     else if (FileSync.status === 'paused') FileSync.reconnect();
-    else go('respaldo');
   });
   // En pantallas táctiles el tooltip no tiene "mouseleave": se oculta al desplazar
   window.addEventListener('scroll', () => { const tip = tipEl(); tip.dataset.owner = ''; tip.hidden = true; }, { passive: true });
