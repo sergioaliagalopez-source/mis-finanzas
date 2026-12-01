@@ -1210,7 +1210,113 @@ function billDue(r, m) {
   return `${dm}-${String(Math.min(Number(r.day), daysInMonth(dm))).padStart(2, '0')}`;
 }
 // Ese mes no se paga (movimiento borrado o salteado a propósito)
-const skipped = (r, m) => (r.skip || []).includes(m);
+// (también cuenta como salteado lo que cae dentro de una pausa)
+const skipped = (r, m) => (r.skip || []).includes(m) || pausedAt(r, m);
+
+/* ---------------- Pausar un fijo (viaje, vacaciones…) ----------------
+   r.pause = { from, to, note, months: ['AAAA-MM'…], resume }: los pagos de esos meses no se cobran (no se registran solos, no quedan
+   pendientes, no se separan de "Hoy podés gastar", no entran en Pagos ni en la proyección). Semanales: las fechas entre from y to.
+   resume = el día que volvés a pagar: desde ahí se cobra ese día de cada mes (como un abono que se reinicia).
+   No toca el pasado: los meses ya pagados quedan igual. */
+function pausedAt(r, m) {
+  const p = r.pause;
+  if (!p || !m) return false;
+  return m.length === 10 ? m >= p.from && m <= p.to : (p.months || []).includes(m);
+}
+const isPaused = (r, m = currentMonth()) => freqOf(r) === 'semanal' ? !!r.pause && r.pause.to >= `${m}-01` && r.pause.from <= `${m}-31` : pausedAt(r, m);
+// Fecha en que vence (o se cobra) un fijo en el mes m, con el día que se le indique
+function payDateIn(r, m, day = r.day) {
+  if (freqOf(r) === 'anual') return dueIn(r, m) ? `${m}-${String(Math.min(Number(day) || 1, daysInMonth(m))).padStart(2, '0')}` : null;
+  return `${m}-${String(Math.min(Number(day) || 15, daysInMonth(m))).padStart(2, '0')}`; // (sin día: se toma mitad de mes)
+}
+// Meses en que no se cobra con esta pausa: los que vencen desde "from" y, si volvés a pagar en otra fecha, hasta antes de ese mes
+function pauseMonths(r, from, to, resume = '') {
+  if (!from || !to || freqOf(r) === 'semanal') return [];
+  const end = resume && resume > to ? resume : to, out = [];
+  for (let m = from.slice(0, 7); m <= end.slice(0, 7); m = addMonths(m, 1)) {
+    const d = payDateIn(r, m);
+    if (!d || d < from) continue;
+    if (resume ? m < resume.slice(0, 7) && (d <= end) : d <= to) out.push(m);
+  }
+  return out;
+}
+// El próximo cobro de un fijo (para proponer desde cuándo pausarlo)
+function nextChargeDate(r) {
+  const today = todayISO();
+  if (freqOf(r) === 'semanal' || !r.day) return today;
+  for (let k = 0; k < 14; k++) {
+    const m = addMonths(today.slice(0, 7), k), d = payDateIn(r, m);
+    if (d && d >= today && !recurringTx(r, m)) return d;
+  }
+  return today;
+}
+function pauseText(r) {
+  const p = r.pause;
+  if (!p || p.to < todayISO()) return '';
+  const months = (p.months || []).filter((m) => m >= currentMonth());
+  const what = freqOf(r) === 'semanal' ? `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`
+    : months.length ? `no se cobra en ${months.map((m) => monthName(Number(m.slice(5, 7)))).join(', ')}` : `del ${fmtDate(p.from).slice(0, 5)} al ${fmtDate(p.to).slice(0, 5)}`;
+  return ` · ⏸ Pausado: ${what}${p.note ? ` (${esc(p.note)})` : ''}${p.resume ? ` · vuelve el ${fmtDate(p.resume).slice(0, 5)}` : ''}`;
+}
+function pauseForm(r) {
+  const p = r.pause && r.pause.to >= todayISO() ? r.pause : null;
+  const weekly = freqOf(r) === 'semanal', canResume = freqOf(r) === 'mensual' && !!r.day;
+  openForm({
+    title: `Pausar ${r.name}`,
+    fields: [
+      { type: 'html', html: `<p class="small" style="margin:0;color:var(--text-2)">Mientras dure la pausa, ${r.type === 'ingreso' ? 'no se espera este ingreso' : 'no se cobra'}: no se registra solo, no queda pendiente y no se separa de lo que podés gastar. Los meses anteriores no cambian.</p>` },
+      { name: 'from', label: canResume ? 'Desde (el próximo cobro)' : 'Desde', type: 'date', value: p?.from || nextChargeDate(r), required: true },
+      { name: 'to', label: 'Hasta', type: 'date', value: p?.to || '', required: true },
+      ...(canResume ? [{ name: 'resume', label: '¿Cuándo volvés a pagar? (opcional)', type: 'date', value: p?.resume || '', full: true,
+        hint: `Desde ese pago se cobra ese día de cada mes (hoy es el día ${r.day}).` }] : []),
+      { name: 'note', label: 'Motivo (opcional)', value: p?.note || '', placeholder: 'Ej.: Viaje', full: true },
+      { type: 'html', html: '<div id="pauseHint" class="fx-hint"></div>' },
+      ...(p ? [{ name: 'remove', label: 'Quitar la pausa (vuelve a cobrarse como siempre)', type: 'checkbox', full: true }] : []),
+    ],
+    submitLabel: 'Pausar',
+    onInput: (form, v) => {
+      const el = $('#pauseHint'); if (!el) return;
+      if (!v.from || !v.to || v.to < v.from) { el.textContent = ''; return; }
+      if (weekly) { const n = Math.round((Date.parse(v.to) - Date.parse(v.from)) / 864e5 / 7) + 1; el.innerHTML = `No se ${r.type === 'ingreso' ? 'espera' : 'cobra'} ninguna semana entre el ${fmtDate(v.from)} y el ${fmtDate(v.to)} (≈ ${n}).`; return; }
+      const ms = pauseMonths(r, v.from, v.to, v.resume);
+      const amt = fmtIn(recAmount(r), r.currency);
+      el.innerHTML = ms.length ? `No se ${r.type === 'ingreso' ? 'espera' : 'cobra'}: ${ms.map((m) => `<b>${payDateIn(r, m) ? fmtDate(payDateIn(r, m)).slice(0, 5) : monthLabel(m, 'long')}</b>`).join(', ')} (${amt} cada uno).`
+        + (v.resume ? `<br>Vuelve el <b>${fmtDate(v.resume)}</b> y desde ahí se cobra el día ${Number(v.resume.slice(8, 10))} de cada mes.` : '')
+        : 'Ningún cobro cae en esas fechas.';
+    },
+    onSubmit: (v) => {
+      if (v.remove) {
+        if (r.pause?.prevDay && r.pause?.resume && r.pause.resume > todayISO()) r.day = r.pause.prevDay; // (todavía no volvía: recupera su día)
+        delete r.pause; save(); render(); toast(`${r.name}: sin pausa ✓`); return;
+      }
+      if (!v.from || !v.to) return 'Elegí desde y hasta cuándo.';
+      if (v.to < v.from) return '"Hasta" tiene que ser después de "Desde".';
+      if (v.resume && v.resume <= v.to) return 'El día que volvés a pagar tiene que ser después del final de la pausa.';
+      const months = pauseMonths(r, v.from, v.to, v.resume);
+      if (!weekly && !months.length) return 'Ningún cobro cae en esas fechas: no hay nada que pausar.';
+      const prevDay = r.pause?.prevDay || r.day;
+      r.pause = { from: v.from, to: v.to, ...(v.note ? { note: v.note.trim() } : {}), ...(weekly ? {} : { months }) };
+      if (canResume && v.resume) {
+        const nd = Number(v.resume.slice(8, 10));
+        r.pause.resume = v.resume;
+        if (nd !== Number(r.day)) { r.pause.prevDay = prevDay; r.day = nd; }
+      }
+      save(); render();
+      toast(`${r.name}: pausado ✓`);
+    },
+  });
+}
+// Cobrar igual un mes que había quedado dentro de la pausa
+function unpauseMonth(r, m) {
+  if (!r.pause?.months) return;
+  r.pause.months = r.pause.months.filter((x) => x !== m);
+  if (!r.pause.months.length && freqOf(r) !== 'semanal') delete r.pause;
+}
+
+/* Fijo opcional (gym, streaming…): se puede pausar o cancelar. Obligatorio: alquiler, servicios, cuotas.
+   Por defecto, opcional según la categoría; se puede cambiar en cada fijo. Sólo cambia cómo se muestra (no los cálculos) */
+const OPTIONAL_CATS = new Set(['Gimnasio / deporte', 'Suscripciones', 'Ocio']);
+const isOptional = (r) => r.type === 'gasto' && (r.optional ?? OPTIONAL_CATS.has(r.category));
 
 /* ---------------- Apartados para gastos anuales ----------------
    Un gasto que se paga una vez al año (seguro, matrícula, impuesto) no cae entero en el mes en que vence:
@@ -1357,7 +1463,7 @@ function processRecurring() {
       const from = r.startDate || `${r.startMonth || cur}-01`;
       for (let m = from.slice(0, 7); m <= cur; m = addMonths(m, 1)) {
         for (const date of weekDates(r, m)) {
-          if (date < from || date > today || weekTx(r, date) || (r.skip || []).includes(date)) continue;
+          if (date < from || date > today || weekTx(r, date) || skipped(r, date)) continue;
           if (registerRecurring(r, { date, time: '09:00' })) done.push(r.name);
         }
       }
@@ -1367,7 +1473,7 @@ function processRecurring() {
       if (!dueIn(r, m)) continue; // los anuales, sólo en su mes
       const day = Math.min(Number(r.day), daysInMonth(m));
       const date = `${m}-${String(day).padStart(2, '0')}`;
-      if (date > today || recurringTx(r, m) || (r.skip || []).includes(m)) continue;
+      if (date > today || recurringTx(r, m) || skipped(r, m)) continue;
       if (registerRecurring(r, { date, time: '09:00' })) done.push(r.name);
     }
   }
@@ -1422,10 +1528,12 @@ function recurringRowHTML(r, month) {
   else if (!dueIn(r, month)) status = `<span class="status neutral">Le toca en ${monthName(r.month)}</span>`;
   // Empieza más adelante (ej. lo creaste el 14 con vencimiento el 1): no se pide ni se descuenta este mes
   else if (r.startMonth && r.startMonth > month) status = `<span class="status neutral">Empieza en ${monthLabel(r.startMonth, 'long')}</span>`;
+  // Pausado este mes (viaje, vacaciones…): se puede cobrar igual
+  else if (month >= currentMonth() && pausedAt(r, month)) status = `<span class="status neutral">⏸ Pausado</span><button class="btn sm ghost" data-action="unpauseMonth" data-id="${r.id}|${month}">Cobrar igual</button>`;
   else if (month < currentMonth()) {
     // La factura del mes pasado que se paga este mes todavía se puede pagar
     if (prevBillUnpaid(r) === month) status = `<button class="btn sm primary" data-action="payRecurring" data-id="${r.id}|${month}">Ya pagué</button>`;
-    else status = (r.skip || []).includes(month) ? '<span class="status neutral">Salteado</span>' : '<span class="status warning">No registrado</span>';
+    else status = pausedAt(r, month) ? '<span class="status neutral">Pausado</span>' : skipped(r, month) ? '<span class="status neutral">Salteado</span>' : '<span class="status warning">No registrado</span>';
   } else if (month > currentMonth()) {
     const due = billDue(r, month);
     status = `<span class="status neutral">${autoReg(r) ? `Se registra solo el día ${r.day}` : due ? `Vence el ${fmtDate(due).slice(0, 5)}` : 'El mes que viene'}</span>`;
@@ -1442,7 +1550,7 @@ function recurringRowHTML(r, month) {
   return `<div class="list-row act rec-row ${on ? '' : 'off'}">
     <label class="rec-check" title="Se repite"><input type="checkbox" data-repeat="${r.id}" ${on ? 'checked' : ''}><span></span></label>
     <div class="grow"><div class="name">${esc(r.name)}</div>
-      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}${fundMeta(r)}</div></div>
+      <div class="meta">${on ? freqText(r) : 'No se repite'}${r.type === 'ingreso' ? (isSure(r) ? ' · seguro' : ' · a veces') : ''}${r.type === 'ingreso' && on && !countsInPlan(r) ? ' · no se cuenta' : ''}${isOptional(r) ? ' · opcional' : ''}${varMeta(r)} · ${esc(acc?.name || 'sin cuenta')}${fundMeta(r)}${on ? pauseText(r) : ''}</div></div>
     <div class="val"><div class="money ${r.type === 'ingreso' ? 'up' : ''}">${isVar(r) ? '≈ ' : ''}${r.type === 'ingreso' ? '+' : '−'}${fmtIn(recAmount(r), r.currency)}${freqUnit(r) ? `<small class="muted">${freqUnit(r)}</small>` : ''}</div></div>
     ${status}
     <button class="btn sm ghost icon-only" data-action="editRecurring" data-id="${r.id}" title="Editar">${icon('settings', 16)}</button>
@@ -1504,7 +1612,10 @@ function recurringForm(r, preset = null) {
       { name: 'fund', label: 'Separar una parte cada mes hasta que venza (apartado)', type: 'checkbox', value: r.fund !== false, full: true, showIf: (v) => v.freq === 'anual' && v.type === 'gasto',
         hint: 'Ej. un seguro anual de Bs 1.200: se separan Bs 100 por mes de lo que podés gastar, así el mes que vence no te descalabra.' },
       { name: 'day', label: 'Día del mes', value: r.day || '', placeholder: 'Vacío = sin día fijo', showIf: (v) => v.freq !== 'semanal', hint: 'Con día: se registra solo (si el monto cambia, sólo te avisa que vence). Sin día: te queda pendiente para marcar cuando pase.' },
-      { name: 'active', label: 'Se repite', type: 'checkbox', value: repeats(r), full: true, hint: 'Desmarcalo si no se repite: queda guardado para registrarlo cuando pase.' },
+      { name: 'optional', label: 'Opcional (se puede pausar o cancelar: gym, streaming…)', type: 'checkbox', value: isOptional({ ...r, type: 'gasto' }), full: true, showIf: (v) => v.type === 'gasto',
+        hint: 'Obligatorio = no lo podés dejar de pagar (alquiler, servicios, cuotas). En "¿Cómo se calcula?" se ven separados.' },
+      { name: 'active', label: 'Se repite', type: 'checkbox', value: repeats(r), full: true, hint: 'Desmarcalo si ya no se repite (lo cancelaste). Para cortarlo unas fechas (viaje), usá "Pausar".' },
+      ...(isNew ? [] : [{ type: 'html', html: `<button type="button" class="btn sm" data-close-run="pause">⏸ ${r.pause && r.pause.to >= todayISO() ? 'Cambiar o quitar la pausa' : 'Pausar por unas fechas (viaje, vacaciones…)'}</button>` }]),
       { name: 'sure', label: 'Es seguro (llega sí o sí todos los meses, como un sueldo)', type: 'checkbox', value: isSure(r), full: true, showIf: (v) => v.type === 'ingreso' },
       { name: 'countInPlan', label: 'Contarlo en "Hoy podés gastar" antes de que entre', type: 'checkbox', value: countsInPlan(r), full: true, showIf: (v) => v.type === 'ingreso',
         hint: 'Si no es seguro, conviene dejarlo apagado: se suma recién cuando toques "Ya entró".' },
@@ -1529,6 +1640,8 @@ function recurringForm(r, preset = null) {
         freq: freq === 'mensual' ? undefined : freq, weekday: freq === 'semanal' ? Number(v.weekday) : undefined, month: freq === 'anual' ? Number(v.month) : undefined,
         variable: v.variable && freq !== 'semanal' ? true : undefined,
         payNext: v.payNext && freq === 'mensual' && v.type === 'gasto' ? true : undefined,
+        // (sólo se guarda si es distinto de lo que dice su categoría)
+        optional: v.type === 'gasto' && !!v.optional !== OPTIONAL_CATS.has(v.catGasto) ? !!v.optional : undefined,
         fund: freq === 'anual' && v.type === 'gasto' && !v.fund ? false : undefined };
       // Apartado: empieza el mes en que lo creás o lo volvés a prender (lo que ya estaba prendido sigue igual)
       if (freq === 'anual' && v.type === 'gasto' && v.fund && (isNew || r.fund === false || freqOf(r) !== 'anual' || r.type !== 'gasto')) next.fundFrom = currentMonth();
@@ -1550,8 +1663,20 @@ function recurringForm(r, preset = null) {
       save(); render();
     },
   });
+  // (para el botón "Pausar" del formulario)
+  const fm = $('#dlgForm');
+  if (fm) fm.dataset.recId = isNew ? '' : r.id;
 }
 
+// Desde el formulario de un fijo: abrir "Pausar" (el formulario se cierra sin guardar)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('#dlgForm [data-close-run="pause"]');
+  if (!b) return;
+  const id = $('#dlgForm')?.dataset.recId, r = id && S.recurring.find((x) => x.id === id);
+  if (!r) return;
+  $('#dlg').close();
+  setTimeout(() => pauseForm(r), 60);
+});
 // "Tu promedio: Bs 1.500 · esto es 40% más" (mientras escribís el monto de una factura)
 function billHintText(r, amount, acc) {
   const last = varPaid(r).slice(0, 3);
@@ -1973,9 +2098,36 @@ function txResultsHTML() {
   const list = S.transactions
     .filter((t) => t.date?.startsWith(month) && (!acc || t.accountId === acc || t.toAccountId === acc) && (!txKindSel || txKind(t) === txKindSel))
     .sort(sortTx);
-  if (!list.length && (acc || txKindSel)) return '<div class="empty">No hay movimientos con ese filtro en este mes.</div>';
+  // Una sola cuenta: el saldo después de cada movimiento (como en el extracto del banco)
+  const RB = acc && !txKindSel ? runningBalances(acc) : null;
+  const fixes = RB ? RB.logs.filter((x) => x.date.startsWith(month)) : [];
+  if (!list.length && !fixes.length && (acc || txKindSel)) return '<div class="empty">No hay movimientos con ese filtro en este mes.</div>';
   const kind = KINDS.find((k) => k[0] === txKindSel);
-  return `${kind ? `<div class="small muted tx-found">Gastos ${kind[1].toLowerCase()} de ${monthLabel(month, 'long')}: <b class="money">${fmtMoney(list.reduce((s, t) => s + txUSD(t), 0))}</b> en ${list.length} movimiento${list.length > 1 ? 's' : ''}</div>` : ''}${txListHTML(list)}`;
+  return `${kind ? `<div class="small muted tx-found">Gastos ${kind[1].toLowerCase()} de ${monthLabel(month, 'long')}: <b class="money">${fmtMoney(list.reduce((s, t) => s + txUSD(t), 0))}</b> en ${list.length} movimiento${list.length > 1 ? 's' : ''}</div>` : ''}${txListHTML(list, RB ? { rb: RB, fixes } : {})}
+    ${RB?.acc.apyAccrue ? '<div class="small muted" style="margin-top:6px">El saldo incluye los intereses que la cuenta suma sola cada día (no son movimientos).</div>' : ''}
+    ${!acc && list.length && S.accounts.length > 1 ? '<div class="small muted" style="margin-top:6px">Elegí una cuenta en «Ver» para ver el saldo después de cada movimiento.</div>' : ''}`;
+}
+
+/* Saldo de una cuenta después de cada movimiento, como en el extracto del banco: se parte del saldo de hoy y se va hacia atrás
+   restando lo que pasó después (por fecha, hora y orden de carga). Las correcciones viejas que cambiaron el saldo sin dejar
+   un movimiento (balanceLog) se muestran como una fila aparte al final de su día, así la cuenta cierra. */
+function runningBalances(accId) {
+  const a = S.accounts.find((x) => x.id === accId);
+  if (!a) return null;
+  const effect = (t) => txEffects(t).filter(([x]) => x === a).reduce((s, [, d]) => s + d, 0);
+  const logDelta = (x) => (a.type === 'credito' ? -x.delta : x.delta);
+  const txs = S.transactions.filter((t) => t.accountId === accId || t.toAccountId === accId).sort(sortTx);
+  const logs = (S.balanceLog || []).filter((x) => x.accountId === accId).map((x) => ({ ...x })).sort((x, y) => y.date.localeCompare(x.date));
+  const map = new Map();
+  let b = Number(a.balance) || 0, li = 0;
+  for (const t of txs) {
+    // (yendo hacia atrás, el final de un día viene antes que sus movimientos: la corrección de ese día se descuenta primero)
+    while (li < logs.length && logs[li].date >= t.date) { logs[li].after = b; b -= logDelta(logs[li]); li++; }
+    map.set(t.id, round2(b));
+    b -= effect(t);
+  }
+  for (; li < logs.length; li++) { logs[li].after = b; b -= logDelta(logs[li]); }
+  return { acc: a, map, logs: logs.map((x) => ({ ...x, after: round2(x.after), shown: logDelta(x) })) };
 }
 function txSearch(q, accFilter = S.settings.txAccount || '') {
   const tokens = norm(q).trim().split(/\s+/).filter(Boolean);
@@ -2043,8 +2195,8 @@ function fixMonthNow() {
 // Lo que un fijo esperaba ese mes y no se registró (semanal: por cada semana que falta)
 function fixMissing(r, m) {
   if (!repeats(r) || !dueIn(r, m) || (r.startMonth && r.startMonth > m)) return 0;
-  if (freqOf(r) === 'semanal') return weekDates(r, m).filter((d) => d >= (r.startDate || '') && !weekTx(r, d) && !(r.skip || []).includes(d)).length * (Number(r.amount) || 0);
-  return recurringTx(r, m) || (r.skip || []).includes(m) ? 0 : recAmount(r);
+  if (freqOf(r) === 'semanal') return weekDates(r, m).filter((d) => d >= (r.startDate || '') && !weekTx(r, d) && !skipped(r, d)).length * (Number(r.amount) || 0);
+  return recurringTx(r, m) || skipped(r, m) ? 0 : recAmount(r);
 }
 function fixMonthStats(m) {
   // (cada pago cuenta en el mes de su factura: la luz de noviembre pagada el 1 de diciembre es de noviembre)
@@ -4549,6 +4701,7 @@ function upcomingItems(days = 30) {
       d = nextMonthlyDate(r.day, today);
       if (d && recurringTx(r, d.slice(0, 7))) d = nextMonthlyDate(r.day, `${addMonths(d.slice(0, 7), 1)}-01`);
     }
+    if (d && skipped(r, freqOf(r) === 'semanal' ? d : d.slice(0, 7))) continue; // (pausado o salteado)
     if (d && d <= end) out.push({ date: d, name: r.name, amount: r.amount, currency: r.currency, type: r.type, kind: 'Fijo' });
   }
   // Fijos de este mes que se marcan a mano y faltan (las facturas aparecen en la fecha en que vencen, con el monto aproximado)
@@ -6233,7 +6386,7 @@ async function makeReport() {
 
 /* --- Filas de movimientos (Resumen y Movimientos) --- */
 
-function txRowHTML(t) {
+function txRowHTML(t, bal = null, balAcc = null) {
   const acc = S.accounts.find((a) => a.id === t.accountId);
   const to = t.type === 'transferencia' && S.accounts.find((a) => a.id === t.toAccountId);
   const sign = t.type === 'ingreso' ? '+' : t.type === 'gasto' ? '−' : '';
@@ -6245,7 +6398,7 @@ function txRowHTML(t) {
   return `<button class="tx-row" data-action="editTx" data-id="${t.id}">
     <span class="tx-ico ${t.type}">${ico}</span>
     <span class="tx-main"><span class="tx-title">${esc(title)}${t.recurringId ? ` <span class="tag">${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? `factura de ${monthLabel(t.forMonth, 'long')}` : 'fijo'}</span>` : t.scheduledId ? ` <span class="tag">programado${t.forMonth && t.forMonth !== t.date?.slice(0, 7) ? ` de ${monthLabel(t.forMonth, 'long')}` : ''}</span>` : ''}${t.familyPaid ? ' <span class="tag fam">familia</span>' : ''}${t.balFix ? ' <span class="tag">no cuenta</span>' : ''}</span><span class="tx-meta">${meta}${t.time ? ` · ${esc(t.time)}` : ''}</span></span>
-    <span class="tx-amt money ${t.type}">${sign}${fmtIn(t.amount, cur)}${t.type === 'transferencia' && t.toAmount && to ? `<small class="tx-to">→ ${fmtIn(t.toAmount, to.currency)}</small>` : ''}</span>
+    <span class="tx-amt money ${t.type}">${sign}${fmtIn(t.amount, cur)}${t.type === 'transferencia' && t.toAmount && to ? `<small class="tx-to">→ ${fmtIn(t.toAmount, to.currency)}</small>` : ''}${bal != null && balAcc ? `<small class="tx-bal">${balAcc.type === 'credito' ? 'deuda ' : ''}${fmtIn(bal, balAcc.currency)}</small>` : ''}</span>
   </button>`;
 }
 
@@ -6257,12 +6410,26 @@ const dayLabel = (iso) => {
   return s[0].toUpperCase() + s.slice(1);
 };
 
-function txListHTML(list) {
-  if (!list.length) return '<div class="empty">Todavía no hay movimientos. Tocá <b>− Gasto</b> o <b>+ Ingreso</b> para empezar.</div>';
+// opts.rb: saldos de una cuenta (runningBalances) → cada movimiento muestra el saldo que quedó y cada día, con cuánto cerró
+function txListHTML(list, { rb = null, fixes = [] } = {}) {
+  if (!list.length && !fixes.length) return '<div class="empty">Todavía no hay movimientos. Tocá <b>− Gasto</b> o <b>+ Ingreso</b> para empezar.</div>';
+  // Las correcciones sin movimiento van al final de su día (arriba, porque la lista va de lo más nuevo a lo más viejo)
+  const rows = [...fixes.map((x) => ({ fix: x, date: x.date, k: `${x.date}~` })), ...list.map((t) => ({ t, date: t.date, k: `${t.date}${t.time || ''}${t.created || ''}` }))]
+    .sort((x, y) => (y.date === x.date ? (x.fix ? -1 : y.fix ? 1 : 0) : y.date.localeCompare(x.date)));
+
+  const balOf = (row) => (row.fix ? row.fix.after : rb?.map.get(row.t.id));
+  const L = (v) => `${rb?.acc.type === 'credito' ? 'deuda ' : ''}${fmtIn(v, rb?.acc.currency)}`;
   let html = '', last = '';
-  for (const t of list) {
-    if (t.date !== last) { html += `<div class="tx-day">${dayLabel(t.date)}</div>`; last = t.date; }
-    html += txRowHTML(t);
+  for (const row of rows) {
+    if (row.date !== last) {
+      const close = rb ? balOf(row) : null;
+      html += `<div class="tx-day">${dayLabel(row.date)}${close != null ? `<span class="tx-day-bal">Saldo ${L(close)}</span>` : ''}</div>`;
+      last = row.date;
+    }
+    html += row.fix
+      ? `<div class="tx-row tx-fix"><span class="tx-ico">${icon('edit', 18)}</span><span class="tx-main"><span class="tx-title">Corrección sin movimiento</span><span class="tx-meta">El saldo se corrigió sin registrar el detalle</span></span>
+          <span class="tx-amt money">${row.fix.shown > 0 ? '+' : '−'}${fmtIn(Math.abs(row.fix.shown), rb.acc.currency)}<small class="tx-bal">${L(row.fix.after)}</small></span></div>`
+      : txRowHTML(row.t, rb ? rb.map.get(row.t.id) : null, rb?.acc);
   }
   return `<div class="tx-list">${html}</div>`;
 }
@@ -6302,7 +6469,7 @@ function spendPlan() {
   const pendingRules = (type) => S.recurring.filter((r) => repeats(r) && r.type === type && dueIn(r, month) && (!r.startMonth || r.startMonth <= month)
     && (freqOf(r) === 'semanal' || (!recurringTx(r, month) && !skipped(r, month))) && !fundFor(r, month));
   const leftOf = (r) => (freqOf(r) !== 'semanal' ? recAmount(r)
-    : weekDates(r, month).filter((d) => d >= today && d >= (r.startDate || '') && !weekTx(r, d) && !(r.skip || []).includes(d)).length * (Number(r.amount) || 0));
+    : weekDates(r, month).filter((d) => d >= today && d >= (r.startDate || '') && !weekTx(r, d) && !skipped(r, d)).length * (Number(r.amount) || 0));
   // Detalle de cada parte (para "¿Cómo se calcula?"): los totales salen de sumar estas mismas listas
   // state: 'ok' = ya entró / ya pagado · 'pend' = falta · 'late' = venció sin pagar · 'skip' = no se cuenta (no suma)
   const items = { income: [], fixed: [], sched: [], loans: [], funds: [] };
@@ -6313,13 +6480,20 @@ function spendPlan() {
     const m = new Map();
     for (const t of list) {
       const k = t.recurringId || t.scheduledId || t.id;
-      const g = m.get(k) || { name: nameOf(t), usd: 0, n: 0, date: t.date, state: 'ok' };
+      const g = m.get(k) || { name: nameOf(t), usd: 0, n: 0, date: t.date, state: 'ok', rid: t.recurringId };
       g.usd += txUSD(t); g.n++; if (t.date > g.date) g.date = t.date;
       m.set(k, g);
     }
     return [...m.values()];
   };
   items.income.push(...grouped(txs.filter((t) => t.type === 'ingreso'), (t) => ruleName(t.recurringId) || t.note || t.category));
+  // Pausados este mes (viaje…): se muestran pero no suman. Lo de los gastos es plata que la pausa libera
+  const pausedItems = (type) => S.recurring.filter((r) => repeats(r) && r.type === type && dueIn(r, month) && (!r.startMonth || r.startMonth <= month) && isPaused(r, month) && !recurringTx(r, month))
+    .map((r) => {
+      const amt = freqOf(r) === 'semanal' ? weekDates(r, month).filter((d) => d >= today && pausedAt(r, d) && !weekTx(r, d)).length * (Number(r.amount) || 0) : recAmount(r);
+      return { name: `${r.name} (pausado${r.pause?.note ? `: ${r.pause.note}` : ''})`, usd: toUSD(amt, r.currency), state: 'skip', paused: true, rid: r.id };
+    }).filter((x) => x.usd > 0);
+  items.income.push(...pausedItems('ingreso'));
   for (const r of pendingRules('ingreso')) {
     const usd = toUSD(leftOf(r), r.currency);
     if (!(usd > 0)) continue;
@@ -6334,7 +6508,7 @@ function spendPlan() {
     if (!(usd > 0)) continue;
     // Monto que cambia: "~" y la fecha en que vence (si ya pasó, "venció")
     const due = (isVar(r) || isPayNext(r)) && r.day ? billDue(r, month) : null;
-    items.fixed.push({ name: `${r.name}${isPayNext(r) || isVar(r) ? ` (${[isPayNext(r) ? `de ${monthLabel(month, 'long')}` : '', isVar(r) ? 'aprox.' : ''].filter(Boolean).join(', ')})` : ''}`, usd, state: due && due < today ? 'late' : 'pend', weeks: weeksLeft(r), date: due });
+    items.fixed.push({ name: `${r.name}${isPayNext(r) || isVar(r) ? ` (${[isPayNext(r) ? `de ${monthLabel(month, 'long')}` : '', isVar(r) ? 'aprox.' : ''].filter(Boolean).join(', ')})` : ''}`, usd, state: due && due < today ? 'late' : 'pend', weeks: weeksLeft(r), date: due, rid: r.id });
   }
   // Facturas del mes pasado que ya vencieron y siguen sin pagar: quedan separadas hasta que las pagues
   // (al pagarlas cuentan para su mes). Mismo criterio que los programados y las cuotas vencidas, y que la pantalla Pagos
@@ -6375,6 +6549,10 @@ function spendPlan() {
   const total = (list) => list.filter((x) => x.state !== 'skip').reduce((s, x) => s + x.usd, 0);
   const income = total(items.income);
   // (los intereses de una cuenta remunerada no se suman: quedan adentro como ahorro, no son plata para gastar)
+  items.fixed.push(...pausedItems('gasto'));
+  // (cada fijo, obligatorio u opcional: para "¿Cómo se calcula?")
+  for (const x of items.fixed) { const r = x.rid && S.recurring.find((y) => y.id === x.rid); x.opt = !!r && isOptional(r); }
+  const pausedFree = items.fixed.filter((x) => x.paused).reduce((s, x) => s + x.usd, 0);
   const fixed = total(items.fixed);
   const funds = total(items.funds);
   const sched = total(items.sched);
@@ -6394,7 +6572,7 @@ function spendPlan() {
   const reserved = [...items.fixed, ...items.funds, ...items.sched, ...items.loans].filter((x) => x.state === 'pend' || x.state === 'late').reduce((s, x) => s + x.usd, 0);
   // Lo que se aparta este mes para gastos anuales que vencen más adelante
   const fundSaving = items.funds.filter((x) => x.state === 'fund').reduce((s, x) => s + x.usd, 0);
-  return { income, fixed, funds, fundSaving, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
+  return { income, fixed, funds, fundSaving, pausedFree, sched, loanDue, items, reserved, save, budget, rate, goals, spentBefore, spentToday, spent, daysLeft, perDay, todayLeft: perDay - spentToday, monthLeft: budget - spent };
 }
 
 /* ---------------- "Acumulado sin gastar" ----------------
@@ -6555,6 +6733,7 @@ function spendCardHTML() {
     <div class="small muted money" style="margin-top:6px">Gastos variables: llevás ${L(p.spent)} de ${L(Math.max(0, p.budget))} · ${p.daysLeft === 1 ? 'último día' : `quedan ${p.daysLeft} días`}</div>
     ${p.reserved > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Separado para pagos pendientes: <b class="money">${L(p.reserved)}</b></button>` : ''}
     ${p.fundSaving > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">${icon('lock', 13)} Apartado para gastos anuales: <b class="money">${L(p.fundSaving)}</b></button>` : ''}
+    ${p.pausedFree > 0.004 ? `<button class="link-btn reserved-line" data-action="spendInfo">⏸ Liberado por la pausa: <b class="money">${L(p.pausedFree)}</b> <span class="muted">(dale un destino: ej. el viaje)</span></button>` : ''}
     ${notCounted.length ? `<div class="small muted" style="margin-top:4px">Se suma cuando entre: ${notCounted.map((r) => esc(r.name)).join(', ')}</div>` : ''}
     <div class="spend-foot">
       <button class="link-btn" data-action="spendInfo">¿Cómo se calcula?</button>
@@ -6586,7 +6765,7 @@ function spendInfo() {
     if (!list.length) return row(label, L(usd));
     const st = (x) => x.state === 'ok' ? `<small class="up">✓ ${kind === 'ingreso' ? 'entró' : 'pagado'}${x.n > 1 ? ` ×${x.n}` : ''}${x.date ? ` el ${fmtDate(x.date).slice(0, 5)}` : ''}</small>`
       : x.state === 'late' ? `<small class="warn-text">venció el ${fmtDate(x.date).slice(0, 5)}, sin pagar</small>`
-      : x.state === 'skip' ? '<small class="muted">no se cuenta hasta que entre</small>'
+      : x.state === 'skip' ? `<small class="muted">${x.paused ? 'pausado: no se cuenta este mes' : 'no se cuenta hasta que entre'}</small>`
       : x.state === 'fund' ? `<small class="muted">apartado este mes · llevás ${L(x.saved)} de ${L(x.target)}</small>`
       : `<small class="muted">${x.weeks ? `falta${x.weeks > 1 ? 'n' : ''} ${x.weeks} ${x.weeks > 1 ? 'veces' : 'vez'}` : x.date ? `vence el ${fmtDate(x.date).slice(0, 5)}` : kind === 'ingreso' ? 'falta que entre' : 'falta pagar'}</small>`;
     const order = { late: 0, pend: 1, fund: 2, ok: 3, skip: 4 };
@@ -6604,7 +6783,13 @@ function spendInfo() {
       { type: 'html', html: `<div class="small muted" style="margin-bottom:8px">Primero se separan los fijos, los programados, las cuotas y el ahorro. Lo que queda es para tus <b>gastos variables</b>: el día a día (comida, transporte, compras…).</div>
       <div class="calc">
         ${detRow('Te entra este mes', p.income, p.items.income, 'ingreso')}
-        ${detRow('− Fijos', p.fixed, p.items.fixed)}
+        ${(() => {
+          // Obligatorios y opcionales (gym, streaming…) por separado: en un mes ajustado, de dónde podés recortar
+          const opt = p.items.fixed.filter((x) => x.opt), must = p.items.fixed.filter((x) => !x.opt);
+          if (!opt.length) return detRow('− Fijos', p.fixed, p.items.fixed);
+          const tot = (l) => l.filter((x) => x.state !== 'skip').reduce((s, x) => s + x.usd, 0);
+          return detRow('− Fijos obligatorios', tot(must), must) + detRow('− Fijos opcionales', tot(opt), opt);
+        })()}
         ${p.sched > 0 ? detRow('− Programados', p.sched, p.items.sched) : ''}
         ${laterSchedHTML(L)}
         ${p.loanDue > 0 ? detRow('− Cuotas de préstamos', p.loanDue, p.items.loans) : ''}
@@ -8571,6 +8756,8 @@ const ACTIONS = {
   // Desde Análisis: ver los movimientos de un tipo (fijos / variables / ocasionales) en el mes actual
   needCats: () => needCatsForm(),
   setMode: (m) => setMode(m === 'simple'),
+  // Un mes que había quedado dentro de la pausa: se cobra igual
+  unpauseMonth: (ids) => { const [id, m] = ids.split('|'); const r = byId(S.recurring, id); if (r) { unpauseMonth(r, m); processRecurring(); save(); render(); } },
   txKindGo: (k) => { txKindSel = k; txQuery = ''; S.settings.txMonth = ''; go('movimientos'); },
   installApp: async () => { if (!installEvt) return; installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); installEvt = null; render(); if (r?.outcome === 'accepted') toast('Listo: buscá MyFinance en la pantalla de inicio de tu teléfono.', 5000); },
   installDismiss: () => { S.settings.installDismissed = true; save(false); render(); },

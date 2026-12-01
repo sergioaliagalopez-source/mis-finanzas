@@ -1025,3 +1025,10 @@ body:not(.simple) .nav-simple { display: none !important; }
 .imp-sum { display: flex; flex-wrap: wrap; gap: 6px; }
 .imp-st { margin: -2px 0 2px; }
 .tag.warn { background: var(--warn-bg); color: var(--warn-ink); }
+
+/* ---------------- Saldo después de cada movimiento (una cuenta) ---------------- */
+.tx-bal { font-size: 12px; color: var(--muted); font-weight: 500; }
+.tx-day { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.tx-day-bal { text-transform: none; letter-spacing: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.tx-fix { cursor: default; opacity: .8; }
+.tx-fix:active { background: none; }

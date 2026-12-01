@@ -669,6 +669,102 @@
     eq(realizedMap(h).get('s1'), 150 - 50, 'Costo de lo vendido: la mitad comprada');
   });
 
+  /* ---------------- Pausar un fijo ---------------- */
+  const G15 = 'Pausar un fijo';
+  // Gym de Bs 300 el día 12, pagado el 12 de noviembre. Viaje del 21/12 al 03/02, vuelve a pagar el 04/02
+  function gym() {
+    fresh();
+    const r = rec({ type: 'gasto', name: 'Gym', amount: 300, category: 'Gimnasio / deporte', day: 12, startMonth: '2026-11' });
+    tx({ type: 'gasto', date: '2026-11-12', amount: 300, category: 'Gimnasio / deporte', recurringId: r.id });
+    return r;
+  }
+  const pausar = (r, from, to, resume) => {
+    r.pause = { from, to, months: pauseMonths(r, from, to, resume), ...(resume ? { resume, prevDay: r.day } : {}) };
+    if (resume) r.day = Number(resume.slice(8, 10));
+  };
+  caso(G15, 'Qué cobros quedan pausados', () => {
+    const r = gym();
+    eq(pauseMonths(r, '2026-12-12', '2027-02-03'), ['2026-12', '2027-01'], 'Hasta el 3/2 (el 12/2 se cobra)');
+    eq(pauseMonths(r, '2026-12-12', '2027-02-03', '2027-02-04'), ['2026-12', '2027-01'], 'Volviendo el 4/2');
+    eq(pauseMonths(r, '2026-12-13', '2027-02-03'), ['2027-01'], 'Si empieza después del 12/12, diciembre se cobra');
+    setNow('2026-12-01T12:00:00');
+    eq(nextChargeDate(r), '2026-12-12', 'Próximo cobro propuesto');
+  });
+  caso(G15, 'Pausado: no se separa de lo que podés gastar y queda como "liberado"', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    const antes = spendPlan();
+    pausar(r, '2026-12-12', '2027-02-03', '2027-02-04');
+    const p = spendPlan();
+    eq(p.fixed, antes.fixed - usd(300), 'Fijos sin el gym');
+    eq(p.pausedFree, usd(300), 'Liberado por la pausa');
+    eq(p.budget, antes.budget + usd(300), 'Hoy podés gastar sube');
+  });
+  caso(G15, 'Pagos y registro automático respetan la pausa y el día nuevo', () => {
+    const r = gym();
+    pausar(r, '2026-12-12', '2027-02-03', '2027-02-04');
+    eq(payablesFor('2026-12').some((x) => x.name === 'Gym'), false, 'Diciembre: no figura');
+    eq(payablesFor('2027-01').some((x) => x.name === 'Gym'), false, 'Enero: no figura');
+    eq(payablesFor('2027-02').find((x) => x.name === 'Gym')?.due, '2027-02-04', 'Febrero: el 4');
+    setNow('2027-01-20T12:00:00');
+    processRecurring();
+    eq(S.transactions.filter((t) => t.recurringId === r.id).length, 1, 'No se registró solo en diciembre ni enero');
+    setNow('2027-02-05T12:00:00');
+    processRecurring();
+    eq(S.transactions.filter((t) => t.recurringId === r.id).map((t) => t.date).sort(), ['2026-11-12', '2027-02-04'], 'Vuelve el 4/2');
+  });
+  caso(G15, '"Cobrar igual" un mes pausado', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    pausar(r, '2026-12-12', '2027-02-03');
+    unpauseMonth(r, '2026-12');
+    eq(r.pause.months, ['2027-01'], 'Sólo enero sigue pausado');
+    eq(spendPlan().pausedFree, 0, 'Diciembre se separa otra vez');
+  });
+  caso(G15, 'Un fijo semanal pausado saltea esas semanas', () => {
+    setNow('2026-12-01T12:00:00');
+    fresh();
+    // Jueves de diciembre 2026: 3, 10, 17, 24 y 31
+    const r = rec({ type: 'gasto', name: 'Clase', amount: 50, category: 'Otros gastos', freq: 'semanal', weekday: 4, startDate: '2026-01-01', day: null });
+    eq(spendPlan().fixed, usd(250), 'Sin pausa: 5 jueves');
+    r.pause = { from: '2026-12-01', to: '2026-12-15' };
+    eq(spendPlan().fixed, usd(150), 'Pausado el 3 y el 10');
+  });
+  caso(G15, 'Opcional u obligatorio: por categoría, y se puede cambiar', () => {
+    setNow('2026-12-01T12:00:00');
+    const r = gym();
+    const alq = rec({ type: 'gasto', name: 'Alquiler', amount: 3000, category: 'Vivienda / alquiler', day: 10 });
+    eq([isOptional(r), isOptional(alq)], [true, false], 'Por categoría');
+    r.optional = false;
+    eq(isOptional(r), false, 'Cambiado a mano');
+    r.optional = true;
+    const f = spendPlan().items.fixed;
+    eq([f.find((x) => x.rid === r.id)?.opt, f.find((x) => x.rid === alq.id)?.opt], [true, false], 'Separados en "¿Cómo se calcula?"');
+  });
+
+  /* ---------------- Saldo después de cada movimiento ---------------- */
+  const G16 = 'Saldo después de cada movimiento';
+  caso(G16, 'Como en el extracto del banco: del saldo de hoy hacia atrás', () => {
+    fresh();
+    S.accounts[0].balance = 1193.42;
+    const m1 = tx({ type: 'ingreso', date: '2026-11-27', time: '15:10', amount: 50, category: 'Otros ingresos' });
+    const m2 = tx({ type: 'gasto', date: '2026-11-30', time: '14:08', amount: 350, category: 'Ocio' });
+    const m3 = tx({ type: 'gasto', date: '2026-12-01', time: '09:00', amount: 600, category: 'Eventos y fiestas' });
+    const m4 = tx({ type: 'ingreso', date: '2026-12-01', time: '09:09', amount: 1000, category: 'Otros ingresos' });
+    S.balanceLog = [{ id: 'l1', accountId: 'bs', date: '2026-11-30', delta: 1.17, currency: 'BOB' }]; // interés neto sin movimiento
+    const rb = runningBalances('bs');
+    eq([m4, m3, m2, m1].map((t) => rb.map.get(t.id)), [1193.42, 193.42, 792.25, 1142.25], 'Saldo después de cada uno');
+    eq(rb.logs[0].after, 793.42, 'La corrección sin movimiento cierra el día');
+  });
+  caso(G16, 'Transferencias: cada cuenta con su efecto', () => {
+    fresh();
+    S.accounts[0].balance = 900; S.accounts[1].balance = 600;
+    const t = tx({ type: 'transferencia', date: '2026-11-10', accountId: 'bs', toAccountId: 'ef', amount: 100 });
+    eq([runningBalances('bs').map.get(t.id), runningBalances('ef').map.get(t.id)], [900, 600], 'Después de la transferencia');
+    const g = tx({ type: 'gasto', date: '2026-11-11', accountId: 'ef', amount: 20, category: 'Ocio' });
+    eq([runningBalances('ef').map.get(t.id), runningBalances('ef').map.get(g.id)], [620, 600], 'Efectivo: 620 y después 600');
+  });
+
   /* ---------------- Aviso de respaldo ---------------- */
   const G7 = 'Aviso de respaldo';
   // Simula el estado de la sincronización en este teléfono y lo deja como estaba
