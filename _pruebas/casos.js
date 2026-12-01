@@ -1029,6 +1029,34 @@
     conSync({ on: false, lost: true }, () => yes(backupWarnHTML().includes('se desactivó'), 'Aviso de reactivar'));
   });
 
+  /* ---------------- Fondo de emergencia: una sola meta, en Bs ---------------- */
+  const G21 = 'Meta del fondo de emergencia';
+  caso(G21, 'Una meta guardada antes (sin moneda) sigue siendo en dólares', () => {
+    fresh();
+    planOf().emergencyGoal = 500;
+    eq(emergencyGoalUSD(), 500, 'US$ 500');
+    eq(emergencyGoalLocal(), 5000, 'Se muestra como Bs 5.000');
+    eq(emergencyFund().goal, 500, 'El cálculo no cambia');
+  });
+  caso(G21, 'Al cambiarla se guarda en Bs', () => {
+    fresh();
+    planOf().emergencyGoal = 500;
+    setEmergencyGoal(7000);
+    eq([planOf().emergencyGoal, planOf().emergencyCur], [7000, 'BOB'], 'Bs 7.000');
+    eq(emergencyFund().goal, 700, 'En dólares para los cálculos');
+    setEmergencyGoal(0);
+    eq([planOf().emergencyGoal, planOf().emergencyCur, emergencyGoalUSD()], [null, undefined, 0], 'Quitada');
+  });
+  caso(G21, 'Una meta de Metas con ese nombre se detecta como repetida', () => {
+    fresh();
+    S.goals = [{ id: 'g1', name: 'Fondo de Emergencia', target: 2000, currency: 'USD' }, { id: 'g2', name: 'Viaje', target: 900, currency: 'BOB' }];
+    eq(emergencyDupes().map((g) => g.id), ['g1'], 'Sólo la del fondo');
+    eq(toLocalAmount(2000, 'USD'), 20000, 'En Bs: 20.000');
+    ACTIONS.emergNotDupe('g1');
+    eq(emergencyDupes().length, 0, '"Es otra cosa": no vuelve a preguntar');
+    eq(S.goals.length, 2, 'No se borra nada');
+  });
+
   // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno
   window.__correrCasos = async function () {
     const out = [];

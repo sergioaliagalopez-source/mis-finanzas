@@ -991,7 +991,7 @@ function viewResumen() {
   <section class="card"><div class="card-head" style="margin-bottom:4px"><h2>Últimos movimientos</h2><a href="#" data-action="go" data-id="movimientos" class="small">Ver todos</a></div>
     ${txListHTML(recent)}</section>
 
-  ${S.goals.length ? `<section class="card"><div class="card-head" style="margin-bottom:6px"><h2>Metas</h2><a href="#" data-action="go" data-id="metas" class="small">Ver metas</a></div>${goalsMiniHTML()}</section>` : ''}
+  ${S.goals.length || emergencyGoalUSD() > 0 ? `<section class="card"><div class="card-head" style="margin-bottom:6px"><h2>Metas</h2><a href="#" data-action="go" data-id="metas" class="small">Ver metas</a></div>${goalsMiniHTML()}</section>` : ''}
 
   <details class="more-box" ${S.settings.resumenMore ? 'open' : ''} data-pref="resumenMore">
     <summary>Ver más: cuentas, inversiones y gráficos</summary>
@@ -1061,7 +1061,7 @@ function viewInversiones() {
     ${tile('Ganancia / pérdida', t.cost ? `<span class="${cls(gp)}">${fmtMoney(gp, { sign: true })}</span>` : '—', t.cost ? fmtPct((gp / t.cost) * 100) : 'Cargá el precio promedio para verla')}
     ${tile('Precios actualizados', `<span style="font-size:16px">${fmtDateTime(S.settings.lastRefresh)}</span>`, 'Tocá Actualizar para refrescar')}
   </div>
-  <a href="#" class="link-row" data-action="go" data-id="miplan">${icon('shield', 18)}<span>Perfil de inversión</span><span class="spacer"></span><span class="muted small">${(() => { const pr = planProfile(), g = Number(planOf().emergencyGoal) || 0, e = planAlloc().by.emergencia; return [pr ? `Perfil ${PLAN_LEVELS[pr.level].name.toLowerCase()}` : 'Definí tu perfil', g && e < g ? 'completá tu fondo de emergencia' : ''].filter(Boolean).join(' · '); })()}</span>${icon('right', 18)}</a>
+  <a href="#" class="link-row" data-action="go" data-id="miplan">${icon('shield', 18)}<span>Perfil de inversión</span><span class="spacer"></span><span class="muted small">${(() => { const pr = planProfile(), g = emergencyGoalUSD(), e = planAlloc().by.emergencia; return [pr ? `Perfil ${PLAN_LEVELS[pr.level].name.toLowerCase()}` : 'Definí tu perfil', g && e < g ? 'completá tu fondo de emergencia' : ''].filter(Boolean).join(' · '); })()}</span>${icon('right', 18)}</a>
   <section class="card">
     <div class="card-head"><h2>Mis posiciones</h2>
       <div class="toolbar"><button class="btn" data-action="go" data-id="inversiones" data-anchor="importar">Importar desde mi chat</button>
@@ -3736,6 +3736,8 @@ function viewMetas() {
   lastProjection = { start, perMonth: P.projectedSaving, target: M0?.target || null, needed: M0?.needed ?? null, months: M0?.monthsLeft || (M0?.etaMonths ? Math.min(36, M0.etaMonths + 1) : 12) };
   const thisMonth = monthStats(currentMonth());
   return `
+  ${emergencyDupeHTML()}
+  ${emergencyGoalCardHTML()}
   ${S.goals.length ? S.goals.map((g) => goalCardHTML(g, P)).join('') : `<section class="card" style="text-align:center;padding:28px 20px">
     <h2 style="font-size:18px;margin-bottom:6px">¿A qué querés llegar?</h2>
     <p class="muted" style="margin:0 auto 14px;max-width:420px">Poné cuánto querés juntar y te digo cuánto ahorrar por mes.</p>
@@ -3754,7 +3756,7 @@ function viewMetas() {
 
 // Mini resumen de cada meta (Inicio y Plan)
 function goalsMiniHTML(P = planNumbers()) {
-  return S.goals.map((g) => {
+  return emergencyMiniHTML() + S.goals.filter((g) => !(isEmergencyName(g.name) && !g.notEmergency && emergencyGoalUSD() > 0)).map((g) => {
     const M = goalMath(g, P);
     return `<div class="goal-mini"><div class="budget-top"><b>${esc(g.name)}</b><span class="spacer"></span><b class="small">${fmtNum(M.pct, 0)}%</b></div>
       <div class="meter"><div style="width:${M.pct}%"></div></div>
@@ -3766,7 +3768,7 @@ function goalsMiniHTML(P = planNumbers()) {
 
 function goalForm(g) {
   const isNew = !g;
-  g = g || { name: '', target: '', currency: 'USD', date: '', source: 'liquid' };
+  g = g || { name: '', target: '', currency: S.settings.localCurrency, date: '', source: 'liquid' };
   openForm({
     title: isNew ? 'Nueva meta' : `Editar: ${g.name}`,
     fields: [
@@ -3781,6 +3783,11 @@ function goalForm(g) {
       if (v.remove) { S.goals = S.goals.filter((x) => x !== g); tombstone(g.id); save(); render(); return; }
       if (!(v.target > 0)) return 'El monto tiene que ser mayor a 0.';
       if (v.date && v.date !== g.date && v.date <= todayISO()) return 'La fecha tiene que ser en el futuro.';
+      // Una meta nueva de "fondo de emergencia" es la del Perfil (una sola, no dos)
+      if (isNew && isEmergencyName(v.name)) {
+        setEmergencyGoal(toLocalAmount(v.target, v.currency)); save(); render();
+        toast('Guardada como la meta de tu fondo de emergencia (es la misma en Perfil y Metas) ✓', 5000); return;
+      }
       const next = { name: v.name, target: v.target, currency: v.currency, date: v.date, source: v.source };
       if (isNew) S.goals.push({ id: uid(), created: new Date().toISOString(), ...next }); else Object.assign(g, next);
       save(); render();
@@ -5485,7 +5492,7 @@ function viewMiPlan() {
     <div class="card-head" style="margin-bottom:6px"><h2>${icon('shield', 18)} Fondo de emergencia</h2></div>
     <div class="plan-emerg"><b class="money" style="font-size:20px">${fmtMoney(eNow)}</b><span class="muted small">${eGoal ? `de <span class="money">${fmtMoney(eGoal)}</span>` : 'sin meta todavía'}${EF.months != null ? ` · cubre ${fmtNum(EF.months, 1)} meses de gastos` : ''}</span></div>
     ${ePct != null ? `<div class="meter big"><div class="${eLow ? 'warning' : 'good'}" style="width:${ePct}%"></div></div>` : ''}
-    <label class="plan-note" style="margin:10px 0 0"><span>Mi meta (USD)</span><input type="text" inputmode="decimal" id="planEmerg" value="${eGoal ? numInput(eGoal) : ''}" placeholder="${suggested > 0 ? `ej. ${suggested} (3 meses de tus gastos)` : 'ej. 1500'}"></label>
+    <label class="plan-note" style="margin:10px 0 0"><span>Mi meta (${curLabel(S.settings.localCurrency)})</span><input type="text" inputmode="decimal" id="planEmerg" value="${eGoal ? numInput(emergencyGoalLocal()) : ''}" placeholder="${suggested > 0 ? `ej. ${Math.round(fromUSD(suggested, S.settings.localCurrency))} (3 meses de tus gastos)` : 'ej. 10000'}"></label>
     <div class="small muted" style="margin-top:6px">Es plata para imprevistos, aparte de tus inversiones. Por defecto cuentan tus billeteras y cuentas para gastar.${suggested > 0 ? ` Lo recomendado es 3 a 6 meses de gastos (≈ <span class="money">${fmtMoney(suggested)}</span> a <span class="money">${fmtMoney(suggested * 2)}</span>).` : ''}</div>
   </section>
 
@@ -5543,7 +5550,7 @@ function planReport() {
     objetivo: T, real: A.invested > 0 ? { fija: r2(A.pct('fija')), variable: r2(A.pct('variable')), diversificador: r2(A.pct('diversificador')) } : null,
     investedUSD: r2(A.invested),
     categorias: [
-      ['Fondo de emergencia', A.by.emergencia, P.emergencyGoal ? `meta US$ ${fmtNum(P.emergencyGoal, 2)} (${fmtNum(Math.min(100, (A.by.emergencia / P.emergencyGoal) * 100), 0)}%)` : 'sin meta'],
+      ['Fondo de emergencia', A.by.emergencia, emergencyGoalUSD() ? `meta US$ ${fmtNum(emergencyGoalUSD(), 2)} (${fmtNum(Math.min(100, (A.by.emergencia / emergencyGoalUSD()) * 100), 0)}%)` : 'sin meta'],
       ['Pendiente de invertir', A.by.pendiente, 'no cuenta en el reparto'],
       ['Renta fija', A.by.fija, ''],
       ['Renta variable: ETFs amplios', A.vs.etf, ''], ['Renta variable: acciones individuales', A.vs.accion, ''], ['Renta variable: cripto', A.vs.cripto, ''],
@@ -6996,9 +7003,77 @@ function monthlyCostUSD() {
 // Fondo de emergencia: UNA sola cuenta para Mi plan, Consejos y "Te alcanza para".
 // Es lo que está en la categoría "Fondo de emergencia" de Mi plan (por defecto: efectivo, bancos y billeteras;
 // no cuenta lo pendiente de invertir ni las inversiones). Un "mes de gastos" = tus fijos + tu gasto promedio del día a día.
+/* Meta del fondo de emergencia: UNA sola, la misma en Perfil y en Metas.
+   planOf().emergencyGoal = monto, planOf().emergencyCur = su moneda (las guardadas antes no tienen moneda: eran en dólares).
+   Al cambiarla se guarda en tu moneda (Bs). */
+const emergencyCur = () => planOf().emergencyCur || 'USD';
+const emergencyGoalUSD = () => { const v = Number(planOf().emergencyGoal) || 0; return v > 0 ? toUSD(v, emergencyCur()) : 0; };
+// La meta en tu moneda (para mostrarla y editarla)
+const emergencyGoalLocal = () => {
+  const P = planOf(), local = S.settings.localCurrency, v = Number(P.emergencyGoal) || 0;
+  return v > 0 ? (emergencyCur() === local ? v : Math.round(fromUSD(emergencyGoalUSD(), local))) : 0;
+};
+function setEmergencyGoal(amount, cur = S.settings.localCurrency) {
+  const P = planOf();
+  if (amount > 0) { P.emergencyGoal = round2(amount); P.emergencyCur = cur; } else { P.emergencyGoal = null; delete P.emergencyCur; }
+  touchPlan();
+}
+// Una meta de "Metas" que es el fondo de emergencia (por el nombre), salvo que hayas dicho que es otra cosa
+const isEmergencyName = (s) => /emergencia/.test(norm(s || ''));
+const emergencyDupes = () => S.goals.filter((g) => isEmergencyName(g.name) && !g.notEmergency);
+const toLocalAmount = (amount, cur) => { const local = S.settings.localCurrency; return cur === local ? Number(amount) : Math.round(fromUSD(toUSD(Number(amount), cur), local)); };
+function emergencyGoalForm() {
+  const local = S.settings.localCurrency, EF = emergencyFund(), L = (usd) => fmtIn(fromUSD(usd, local), local);
+  const now = emergencyGoalLocal();
+  openForm({
+    title: 'Meta del fondo de emergencia',
+    fields: [
+      { name: 'amount', label: `Monto (${curLabel(local)})`, type: 'number', value: now || '', full: true,
+        hint: EF.monthly > 0 ? `Lo recomendado: 3 a 6 meses de tus gastos (${L(EF.monthly * 3)} a ${L(EF.monthly * 6)}).` : 'Lo recomendado: 3 a 6 meses de tus gastos.' },
+      ...(now ? [{ name: 'remove', label: 'Quitar la meta', type: 'checkbox', full: true }] : []),
+    ],
+    onSubmit: (v) => {
+      if (v.remove) { setEmergencyGoal(0); save(); render(); toast('Meta del fondo de emergencia quitada'); return; }
+      if (!(v.amount > 0)) return 'El monto tiene que ser mayor a 0.';
+      setEmergencyGoal(v.amount, local); save(); render(); toast('Meta del fondo de emergencia guardada ✓');
+    },
+  });
+}
+// En Metas: el fondo de emergencia como una meta más (se edita acá o en Perfil, es la misma)
+function emergencyGoalCardHTML() {
+  const EF = emergencyFund(), local = S.settings.localCurrency, L = (usd) => fmtIn(fromUSD(usd, local), local);
+  const pct = EF.goal > 0 ? Math.min(100, (EF.usd / EF.goal) * 100) : null;
+  return `<section class="card emerg-card">
+    <div class="card-head"><div><h2>${icon('shield', 18)} Fondo de emergencia</h2>
+      <div class="muted small">Efectivo, bancos y billeteras · <a href="#" data-action="go" data-id="miplan">elegir qué cuentas</a></div></div>
+      <button class="btn sm" data-action="emergGoal">${EF.goal > 0 ? 'Cambiar meta' : 'Poner meta'}</button></div>
+    ${EF.goal > 0 ? `<div class="budget-top"><b class="money">${L(EF.usd)}</b><span class="muted small">&nbsp;de <span class="money">${fmtIn(emergencyGoalLocal(), local)}</span></span><span class="spacer"></span><b>${fmtNum(pct, 0)}%</b></div>
+      <div class="meter"><div class="${pct >= 100 ? 'good' : 'warning'}" style="width:${pct}%"></div></div>
+      <div class="small muted" style="margin-top:6px">${pct >= 100 ? 'Completo' : `Te faltan <span class="money">${fmtIn(Math.max(0, emergencyGoalLocal() - fromUSD(EF.usd, local)), local)}</span>`}${EF.months != null ? ` · cubre ${fmtNum(EF.months, 1)} meses de gastos` : ''}</div>`
+    : `<div class="small muted">Tenés <span class="money">${L(EF.usd)}</span>${EF.months != null ? ` (${fmtNum(EF.months, 1)} meses de gastos)` : ''}. Lo recomendado son 3 a 6 meses${EF.monthly > 0 ? `: entre <span class="money">${L(EF.monthly * 3)}</span> y <span class="money">${L(EF.monthly * 6)}</span>` : ''}.</div>`}
+  </section>`;
+}
+// Mini (Inicio): sólo si tiene meta
+function emergencyMiniHTML() {
+  const EF = emergencyFund();
+  if (!(EF.goal > 0)) return '';
+  const pct = Math.min(100, (EF.usd / EF.goal) * 100), local = S.settings.localCurrency;
+  return `<div class="goal-mini"><div class="budget-top"><b>Fondo de emergencia</b><span class="spacer"></span><b class="small">${fmtNum(pct, 0)}%</b></div>
+    <div class="meter"><div style="width:${pct}%"></div></div>
+    <div class="small muted">${pct >= 100 ? 'Completo' : `Te faltan <span class="money">${fmtIn(fromUSD(EF.goal - EF.usd, local), local)}</span>`}${EF.months != null ? ` · cubre ${fmtNum(EF.months, 1)} meses de gastos` : ''}</div></div>`;
+}
+// Si en Metas tenés otra meta que es el fondo de emergencia: elegís con cuál te quedás (nada se borra sin preguntarte)
+function emergencyDupeHTML() {
+  const local = S.settings.localCurrency, eg = emergencyGoalUSD();
+  return emergencyDupes().map((g) => `<div class="banner"><div>Tenés el fondo de emergencia dos veces: tu meta <b>«${esc(g.name)}»</b> (${fmtIn(g.target, g.currency)})${eg ? ` y la del Perfil (${fmtIn(emergencyGoalLocal(), local)})` : ''}. Dejá una sola:</div>
+    <div class="toolbar" style="margin-top:8px">
+      <button class="btn sm primary" data-action="emergUseMeta" data-id="${g.id}">Usar ${fmtIn(toLocalAmount(g.target, g.currency), local)}</button>
+      ${eg ? `<button class="btn sm" data-action="emergKeepPlan" data-id="${g.id}">Usar ${fmtIn(emergencyGoalLocal(), local)}</button>` : ''}
+      <button class="btn sm ghost" data-action="emergNotDupe" data-id="${g.id}">Es otra cosa</button></div></div>`).join('');
+}
 function emergencyFund() {
   const usd = planAlloc().by.emergencia || 0;
-  const goal = Number(planOf().emergencyGoal) || 0;
+  const goal = emergencyGoalUSD();
   const monthly = monthlyCostUSD();
   return { usd, goal, monthly, months: monthly > 0 ? usd / monthly : null };
 }
@@ -9241,6 +9316,20 @@ const ACTIONS = {
   paySched: (id) => paySchedForm(byId(S.scheduled, id)),
   schedAmount: (id) => schedAmountForm(byId(S.scheduled, id)),
   addGoal: () => goalForm(),
+  emergGoal: () => emergencyGoalForm(),
+  // Unificar: la meta de Metas pasa a ser la del fondo (en Bs) y se quita de la lista
+  emergUseMeta: async (id) => {
+    const g = byId(S.goals, id); if (!g) return;
+    const local = S.settings.localCurrency, amt = toLocalAmount(g.target, g.currency);
+    if (!(await confirmDlg('Dejar una sola meta', `Tu fondo de emergencia queda con meta de <b>${fmtIn(amt, local)}</b> y «${esc(g.name)}» se quita de Metas. Tu plata no cambia: son tus cuentas.`, 'Dejar una sola'))) return;
+    setEmergencyGoal(amt, local); S.goals = S.goals.filter((x) => x !== g); tombstone(g.id); save(); render(); toast('Listo: una sola meta del fondo de emergencia ✓');
+  },
+  emergKeepPlan: async (id) => {
+    const g = byId(S.goals, id); if (!g) return;
+    if (!(await confirmDlg('Dejar una sola meta', `Queda la meta del Perfil (${fmtIn(emergencyGoalLocal(), S.settings.localCurrency)}) y «${esc(g.name)}» se quita de Metas. Tu plata no cambia: son tus cuentas.`, 'Dejar una sola'))) return;
+    S.goals = S.goals.filter((x) => x !== g); tombstone(g.id); save(); render(); toast('Listo: una sola meta del fondo de emergencia ✓');
+  },
+  emergNotDupe: (id) => { const g = byId(S.goals, id); if (!g) return; g.notEmergency = true; save(); render(); },
   editGoal: (id) => goalForm(byId(S.goals, id)),
   fileLink: () => FileSync.link(),
   fileOpen: () => FileSync.openExisting(),
@@ -9394,7 +9483,7 @@ function bindEvents() {
       const P = planOf(), f = Number($('#planFija').value);
       P.target = f; P.targetDiv = Math.min(Number($('#planDiv').value), 100 - f); touchPlan(); save(); render();
     }
-    if (t.id === 'planEmerg') { const v = parseNum(t.value); planOf().emergencyGoal = v > 0 ? v : null; touchPlan(); save(); render(); }
+    if (t.id === 'planEmerg') { const v = parseNum(t.value); setEmergencyGoal(v > 0 ? v : 0); save(); render(); }
     if (t.dataset?.planClass) { const P = planOf(); P.classes = { ...(P.classes || {}), [t.dataset.planClass]: t.value }; touchPlan(); save(); render(); }
     if (t.dataset?.planStep) { const s = (planOf().steps || []).find((x) => x.id === t.dataset.planStep); if (s) { s.done = t.checked; touchPlan(); save(); render(); } }
   });
