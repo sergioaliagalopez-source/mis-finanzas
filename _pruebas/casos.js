@@ -1057,6 +1057,34 @@
     eq(S.goals.length, 2, 'No se borra nada');
   });
 
+  /* ---------------- Comisión al cambiar moneda entre cuentas ---------------- */
+  const G22 = 'Comisión en transferencias con cambio';
+  caso(G22, 'Sin comisión: lo que llega es igual que antes', () => {
+    fresh();
+    eq(fxGotNet('BOB', 'USDT', 1000, 10), 100, '1000 Bs a 10 = 100 USDT');
+    eq(round2(fxRateNet('BOB', 'USDT', 1000, 100)), 10, 'Tipo de cambio desde lo que llegó');
+  });
+  caso(G22, 'Comisión en USDT: se descuenta de lo que llega', () => {
+    fresh();
+    eq(fxGotNet('BOB', 'USDT', 1000, 10, 1, 'USDT'), 99, 'Llegan 99');
+    eq(round2(fxRateNet('BOB', 'USDT', 1000, 99, 1, 'USDT')), 10, 'El tipo de cambio del anuncio sigue siendo 10');
+  });
+  caso(G22, 'Comisión en Bs: se cambia lo que queda', () => {
+    fresh();
+    eq(fxGotNet('BOB', 'USDT', 1000, 10, 10, 'BOB'), 99, '990 Bs a 10 = 99');
+    eq(fxGotNet('USDT', 'BOB', 100, 10, 1, 'USDT'), 990, 'Venta: 99 USDT a 10 = 990 Bs');
+  });
+  caso(G22, 'La comisión se suma en Dólar y no cambia los saldos', () => {
+    fresh();
+    S.accounts.push({ id: 'ut', name: 'Binance', type: 'billetera', currency: 'USDT', balance: 0 });
+    const tx = { id: 't1', type: 'transferencia', date: '2026-11-10', accountId: S.accounts[0].id, toAccountId: 'ut', amount: 1000, toAmount: 99, fxRate: 10, fee: 1, feeCur: 'USDT' };
+    S.transactions.push(tx);
+    const d = dollarDeals().find((x) => x.side === 'compra');
+    eq([d.local, d.usd, round2(d.fee)], [1000, 99, 1], 'Compra con comisión de 1 USDT');
+    tx.fee = 10; tx.feeCur = 'BOB';
+    eq(round2(dollarDeals()[0].fee), 0.99, 'Comisión en Bs pasada a dólares al cambio real');
+  });
+
   // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno
   window.__correrCasos = async function () {
     const out = [];

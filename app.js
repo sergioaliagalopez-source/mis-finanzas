@@ -2931,8 +2931,10 @@ function dollarDeals() {
     if (t.type !== 'transferencia' || !(Number(t.amount) > 0) || !(Number(t.toAmount) > 0)) continue;
     const a = curOf(t.accountId), b = curOf(t.toAccountId);
     if (!a || !b) continue;
-    if (!USD_PEGGED.has(a) && USD_PEGGED.has(b)) out.push({ side: 'compra', date: t.date, cur: a, local: Number(t.amount), usd: Number(t.toAmount) });
-    if (USD_PEGGED.has(a) && !USD_PEGGED.has(b)) out.push({ side: 'venta', date: t.date, cur: b, local: Number(t.toAmount), usd: Number(t.amount) });
+    // Comisión en dólares (si la cobraron en Bs, al cambio real de esa operación)
+    const feeUSD = (loc, usd) => !(t.fee > 0) ? 0 : USD_PEGGED.has(t.feeCur) ? Number(t.fee) : Number(t.fee) * usd / loc;
+    if (!USD_PEGGED.has(a) && USD_PEGGED.has(b)) out.push({ side: 'compra', date: t.date, cur: a, local: Number(t.amount), usd: Number(t.toAmount), fee: feeUSD(Number(t.amount), Number(t.toAmount)) });
+    if (USD_PEGGED.has(a) && !USD_PEGGED.has(b)) out.push({ side: 'venta', date: t.date, cur: b, local: Number(t.toAmount), usd: Number(t.amount), fee: feeUSD(Number(t.toAmount), Number(t.amount)) });
   }
   return out.sort((x, y) => (x.date || '').localeCompare(y.date || ''));
 }
@@ -2951,13 +2953,15 @@ function dollarDealsHTML() {
         <small class="muted" style="display:block">la última, el ${fmtDate(last.date)}, a ${fmtIn(last.local / last.usd, cur)}</small></span>
         <b class="money">${fmtIn(loc / usd, cur)} <small class="muted">promedio</small></b></div>`;
     };
+    const fees = list.reduce((a, d) => a + (d.fee || 0), 0);
+    const feeLine = fees > 0.004 ? `<div class="calc-row"><span>Comisiones que pagaste<small class="muted" style="display:block">ya están dentro de los promedios</small></span><b class="money">US$ ${fmtNum(round2(fees), 2)}</b></div>` : '';
     const buys = list.filter((d) => d.side === 'compra');
     const avgBuy = buys.length ? buys.reduce((a, d) => a + d.local, 0) / buys.reduce((a, d) => a + d.usd, 0) : null;
     const gap = avgBuy && app ? (avgBuy / app - 1) * 100 : null;
     const tip = cur === 'BOB' && s.bobRateType === 'oficial' && gap != null && gap > 10
       ? `<div class="small muted" style="margin-top:8px">Pagás tus dólares ${fmtPct(gap, false)} más caros que el tipo de cambio que usa la app. Si los conseguís casi siempre por P2P, podés elegir <b>Binance (USDT/BOB)</b> en "Dólar que se usa para convertir": así tu patrimonio se valora a lo que realmente te cuesta el dólar.</div>` : '';
     return `<section class="card"><div class="card-head" style="margin-bottom:8px"><h2>${icon('dollar', 18)} A cuánto conseguís tus dólares</h2><span class="muted small">en ${curLabel(cur)}</span></div>
-      <div class="calc">${line('compra')}${line('venta')}
+      <div class="calc">${line('compra')}${line('venta')}${feeLine}
       ${app ? `<div class="calc-row"><span>Tipo de cambio que usa la app hoy</span><b class="money">${fmtIn(app, cur)}</b></div>` : ''}</div>
       ${tip}
       <div class="small muted" style="margin-top:8px">Sale de tus compras y ventas de USDT o USDC con el total en ${curLabel(cur)}, y de lo que pasaste entre una cuenta en ${curLabel(cur)} y una en dólares.</div></section>`;
@@ -6346,6 +6350,7 @@ async function buildReport(fromM, toM, onStep) {
         moneda: curOfTx(t), monto: Number(t.amount) || 0,
         llega: t.type === 'transferencia' && t.toAmount ? Number(t.toAmount) : null, monedaLlega: t.type === 'transferencia' ? accOf(t.toAccountId)?.currency || '' : '',
         tcOperacion: t.fxRate ? R2(t.fxRate) : null,
+        comision: t.type === 'transferencia' && t.fee > 0 ? Number(t.fee) : null, monedaComision: t.fee > 0 ? t.feeCur || '' : '',
         montoLocal: R2(sign * c.loc), montoUSD: R2(sign * c.usd), tc: c.tc.r ? R2(c.tc.r) : null, tcEstimado: c.est ? 'Sí' : '',
         nota: t.memo || '',
         fijo: t.recurringId ? 'Sí' : '', programado: t.scheduledId ? 'Sí' : '',
@@ -6592,7 +6597,7 @@ async function reportPDF(R) {
     if (x.familia.length) { title('Pagado por tu familia', 11); movTable(x.familia); }
     if (x.transferencias.length) {
       title('Transferencias entre tus cuentas', 11);
-      table(['Fecha', 'De -> a', 'Sale', 'Llega', 'TC usado'], x.transferencias.map((t) => [t.fecha, t.cuenta, `${n(t.monto)} ${t.moneda}`, t.llega != null ? `${n(t.llega)} ${t.monedaLlega}` : `${n(t.monto)} ${t.moneda}`, t.tcOperacion != null ? n(t.tcOperacion) : '-']));
+      table(['Fecha', 'De -> a', 'Sale', 'Llega', 'TC usado', 'Comisión'], x.transferencias.map((t) => [t.fecha, t.cuenta, `${n(t.monto)} ${t.moneda}`, t.llega != null ? `${n(t.llega)} ${t.monedaLlega}` : `${n(t.monto)} ${t.moneda}`, t.tcOperacion != null ? n(t.tcOperacion) : '-', t.comision != null ? `${n(t.comision)} ${t.monedaComision}` : '-']));
     }
     if (x.inversiones.length || x.operaciones.length || x.invMovs.length) {
       title('Inversiones del mes', 11);
@@ -6649,7 +6654,7 @@ async function reportXLSX(R) {
   add('Movimientos', R.meses.flatMap((x) => x.movimientos.map((t) => mov(x, t))));
   add('Gastos propios', R.meses.flatMap((x) => x.movimientos.filter((t) => (t.grupo === 'Propio' || t.grupo === 'Ajuste de saldo') && t.tipo === 'Gasto').map((t) => mov(x, t))));
   add('Pagado por familia', R.meses.flatMap((x) => x.familia.map((t) => mov(x, t))));
-  add('Transferencias', R.meses.flatMap((x) => x.transferencias.map((t) => ({ Mes: x.nombre, Fecha: t.fecha, 'De -> a': t.cuenta, Sale: t.monto, 'Moneda sale': t.moneda, Llega: t.llega ?? t.monto, 'Moneda llega': t.monedaLlega || t.moneda, 'TC de la operación': t.tcOperacion, Detalle: t.detalle }))));
+  add('Transferencias', R.meses.flatMap((x) => x.transferencias.map((t) => ({ Mes: x.nombre, Fecha: t.fecha, 'De -> a': t.cuenta, Sale: t.monto, 'Moneda sale': t.moneda, Llega: t.llega ?? t.monto, 'Moneda llega': t.monedaLlega || t.moneda, 'TC de la operación': t.tcOperacion, Comisión: t.comision, 'Moneda comisión': t.monedaComision, Detalle: t.detalle }))));
   add('Por categoría', R.meses.flatMap((x) => [...x.gastosCat.map((c) => ({ ...c, t: 'Gasto propio' })), ...x.ingresosCat.map((c) => ({ ...c, t: 'Ingreso propio' }))]
     .map((c) => ({ Mes: x.nombre, Tipo: c.t, Categoría: c.categoria, [`Total ${sym}`]: c.local, 'Total USD': c.usd, '%': c.pct, Movimientos: c.n }))));
   add('Detalle de Otros', R.meses.flatMap((x) => x.otros.map((o) => ({ Mes: x.nombre, 'Qué fue': o.detalle, [`Total ${sym}`]: o.local, 'Total USD': o.usd, Veces: o.n, Nota: o.notas }))));
@@ -6753,7 +6758,7 @@ function txRowHTML(t, bal = null, balAcc = null) {
   const cur = acc?.currency || t.currency || 'USD';
   const ico = t.type === 'transferencia' ? icon('swap', 18) : t.loan ? icon('handshake', 18) : catIcon(t.category);
   const title = t.note || (t.type === 'transferencia' ? 'Transferencia' : t.category);
-  const meta = t.type === 'transferencia' ? `${esc(acc?.name || '—')} → ${esc(to?.name || '—')}${t.fxRate ? ` · a ${Number(t.fxRate).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}`
+  const meta = t.type === 'transferencia' ? `${esc(acc?.name || '—')} → ${esc(to?.name || '—')}${t.fxRate ? ` · a ${Number(t.fxRate).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}${t.fee > 0 ? ` · comisión ${fmtIn(t.fee, t.feeCur || to?.currency)}` : ''}`
     : `${esc(shortCat(t.category || ''))} · ${t.familyPaid ? 'Lo pagó tu familia' : esc(acc?.name || 'cuenta eliminada')}`;
   return `<button class="tx-row" data-action="editTx" data-id="${t.id}">
     <span class="tx-ico ${t.type}">${ico}</span>
@@ -8754,6 +8759,18 @@ function fxPair(from, to) {
   return { label: `${curLabel(to)} por 1 ${curLabel(from)}`, out: (amt, r) => amt * r, rate: (amt, got) => got / amt };
 }
 const marketFx = (from, to) => { const one = convert(1, from, to); if (one == null) return null; return fxPair(from, to).rate(1, one); };
+/* Comisión de un cambio entre monedas (opcional): se cobra en la moneda que sale o en la que llega.
+   "Monto que sale" y "Monto que te llegó" son siempre lo real (los saldos no cambian); el tipo de cambio es el del anuncio.
+   Sale 1000 Bs a 10, comisión 1 USDT → llegan 99. Comisión 10 Bs → se cambian 990 → llegan 99. */
+const fxFeeSplit = (c1, c2, fee, feeCur) => { const f = Math.max(0, Number(fee) || 0); return { from: feeCur === c1 ? f : 0, to: feeCur === c1 ? 0 : f }; };
+function fxGotNet(c1, c2, amount, rate, fee = 0, feeCur = c2) {
+  const F = fxFeeSplit(c1, c2, fee, feeCur);
+  return round2(fxPair(c1, c2).out(amount - F.from, rate) - F.to);
+}
+function fxRateNet(c1, c2, amount, got, fee = 0, feeCur = c2) {
+  const F = fxFeeSplit(c1, c2, fee, feeCur);
+  return amount - F.from > 0 && got + F.to > 0 ? fxPair(c1, c2).rate(amount - F.from, got + F.to) : null;
+}
 
 function transferForm(fromId, t = null) {
   const accs = S.accounts;
@@ -8775,6 +8792,8 @@ function transferForm(fromId, t = null) {
     || S.settings.lastFx?.[pairKey(a, b)] || marketFx(curOf(a), curOf(b));
   // Al editar una transferencia sin tipo de cambio guardado (ej. un pago de tarjeta), se usa el que resulta de sus montos
   const r0 = t?.fxRate || (t && Number(t.toAmount) > 0 && Number(t.amount) > 0 && curOf(from0) !== curOf(to0) ? fxPair(curOf(from0), curOf(to0)).rate(Number(t.amount), Number(t.toAmount)) : null) || rateFor(from0, to0);
+  // La comisión se puede cobrar en la moneda que llega (lo común en USDT) o en la que sale
+  const feeCurOpts = (a, b) => [...new Set([curOf(b), curOf(a)])].map((c) => [c, curLabel(c)]);
   openForm({
     title: t ? 'Editar transferencia' : 'Pasar plata entre cuentas',
     fields: [
@@ -8785,6 +8804,10 @@ function transferForm(fromId, t = null) {
         showIf: (v) => curOf(v.from) !== curOf(v.to) },
       { name: 'got', label: 'Monto que te llegó', type: 'number', value: t?.toAmount || '', full: true, hint: 'Si escribís lo que te llegó, calculo el tipo de cambio solo.',
         showIf: (v) => curOf(v.from) !== curOf(v.to) },
+      { name: 'fee', label: 'Comisión (opcional)', type: 'number', value: t?.fee || '', placeholder: '0',
+        showIf: (v) => curOf(v.from) !== curOf(v.to) },
+      { name: 'feeCur', label: 'Comisión en', type: 'select', value: t?.feeCur || curOf(to0), options: feeCurOpts(from0, to0),
+        showIf: (v) => curOf(v.from) !== curOf(v.to) && v.fee > 0 },
       { type: 'html', html: '<div id="fxHint" class="fx-hint"></div>' },
       { name: 'date', label: 'Fecha', type: 'date', value: t?.date || todayISO() },
       { name: 'time', label: 'Hora', type: 'time', value: t?.time || nowTime() },
@@ -8800,19 +8823,29 @@ function transferForm(fromId, t = null) {
         form.querySelector('[data-field="rate"] label').textContent = `Tipo de cambio que te dieron (${P.label})`;
         const r = rateFor(v.from, v.to, v.date);
         if (c1 !== c2 && r) { form.elements.rate.value = numInput(round2(r)); v.rate = round2(r); if (changed === 'date') changed = 'rate'; }
+        if (changed !== 'date') { // la moneda de la comisión sigue a las cuentas (por defecto, la que llega)
+          const sel = form.elements.feeCur, keep = [c1, c2].includes(sel.value) ? sel.value : c2;
+          sel.innerHTML = feeCurOpts(v.from, v.to).map(([c, l]) => `<option value="${esc(c)}" ${c === keep ? 'selected' : ''}>${esc(l)}</option>`).join('');
+          v.feeCur = keep;
+        }
       }
       if (c1 === c2) { $('#fxHint').innerHTML = ''; return; }
+      const fee = Math.max(0, v.fee || 0), feeCur = v.feeCur || c2;
+      // Cuál escribiste último (lo que te llegó o el tipo de cambio): al poner la comisión se respeta ese y se calcula el otro
+      if (changed === 'got' || changed === 'rate') form.dataset.fxLast = changed;
+      const fromGot = changed === 'got' || (['fee', 'feeCur'].includes(changed) && form.dataset.fxLast === 'got');
       // Escribiste lo que te llegó → calculo el tipo de cambio; si no, calculo lo que llega
-      if (changed === 'got' && v.amount > 0 && v.got > 0) { v.rate = P.rate(v.amount, v.got); form.elements.rate.value = numInput(round2(v.rate)); }
-      // (sólo si cambiaste el monto, el tipo de cambio o las cuentas: escribir el detalle o la fecha no toca lo que te llegó)
-      else if (['amount', 'rate', 'from', 'to'].includes(changed) && v.amount > 0 && v.rate > 0) { v.got = round2(P.out(v.amount, v.rate)); form.elements.got.value = numInput(v.got); }
+      if (fromGot && v.amount > 0 && v.got > 0) { const r = fxRateNet(c1, c2, v.amount, v.got, fee, feeCur); if (r > 0) { v.rate = r; form.elements.rate.value = numInput(round2(r)); } }
+      // (sólo si cambiaste el monto, el tipo de cambio, la comisión o las cuentas: escribir el detalle o la fecha no toca lo que te llegó)
+      else if (['amount', 'rate', 'from', 'to', 'fee', 'feeCur'].includes(changed) && v.amount > 0 && v.rate > 0) { v.got = Math.max(0, fxGotNet(c1, c2, v.amount, v.rate, fee, feeCur)); form.elements.got.value = numInput(v.got); }
       const market = convert(v.amount, c1, c2);
       const mr = marketFx(c1, c2);
       if (!(v.amount > 0) || !(v.got > 0) || market == null) { $('#fxHint').innerHTML = mr ? `Tipo de cambio de referencia hoy: <b>${fmtNum(mr, 2)}</b>` : ''; return; }
       const diff = market - v.got;
-      $('#fxHint').innerHTML = Math.abs(diff) < 0.005 ? `Igual al tipo de cambio de referencia (${fmtNum(mr, 2)}).`
+      const real = fee > 0 ? ` Con la comisión, el cambio real es <b>${fmtNum(P.rate(v.amount, v.got), 2)}</b>.` : '';
+      $('#fxHint').innerHTML = (Math.abs(diff) < 0.005 ? `Igual al tipo de cambio de referencia (${fmtNum(mr, 2)}).`
         : diff > 0 ? `Referencia hoy: <b>${fmtNum(mr, 2)}</b>. Con este cambio recibís <b class="down">${fmtIn(diff, c2)} menos</b> (${fmtPct((diff / market) * 100, false)}).`
-        : `Referencia hoy: <b>${fmtNum(mr, 2)}</b>. Con este cambio recibís <b class="up">${fmtIn(-diff, c2)} más</b>.`;
+        : `Referencia hoy: <b>${fmtNum(mr, 2)}</b>. Con este cambio recibís <b class="up">${fmtIn(-diff, c2)} más</b>.`) + real;
     },
     onSubmit: (v) => {
       if (v.remove) { setTimeout(() => ACTIONS.delTx(t.id), 50); return; }
@@ -8822,19 +8855,21 @@ function transferForm(fromId, t = null) {
       const c1 = curOf(v.from), c2 = curOf(v.to);
       const same = c1 === c2;
       let got = '', rate = null;
+      // Comisión: sólo si escribiste una (si no, no se guarda nada)
+      const fee = !same && v.fee > 0 ? round2(v.fee) : 0, feeCur = fee ? (v.feeCur === c1 ? c1 : c2) : null;
+      if (fee && feeCur === c1 && fee >= v.amount) return 'La comisión no puede ser igual o mayor que el monto que sale.';
       if (!same) {
-        const P = fxPair(c1, c2);
-        rate = v.rate > 0 ? v.rate : v.got > 0 ? P.rate(v.amount, v.got) : null;
-        got = v.got > 0 ? v.got : rate ? round2(P.out(v.amount, rate)) : null;
-        if (!(got > 0)) return 'Escribí el tipo de cambio o el monto que te llegó.';
+        rate = v.rate > 0 ? v.rate : v.got > 0 ? fxRateNet(c1, c2, v.amount, v.got, fee, feeCur || c2) : null;
+        got = v.got > 0 ? v.got : rate ? fxGotNet(c1, c2, v.amount, rate, fee, feeCur || c2) : null;
+        if (!(got > 0)) return fee ? 'Con esa comisión no te llega nada: revisá los montos.' : 'Escribí el tipo de cambio o el monto que te llegó.';
         S.settings.lastFx = { ...(S.settings.lastFx || {}), [`${c1}>${c2}`]: round2(rate) };
       }
       S.settings.lastTransfer = { from: v.from, to: v.to };
       const next = { type: 'transferencia', date: v.date || todayISO(), time: v.time || '', accountId: v.from, toAccountId: v.to, amount: v.amount,
         toAmount: same ? '' : got, fxRate: same ? null : rate, category: '', note: v.note };
       const beforeIds = new Set(S.transactions.map((x) => x.id));
-      if (t) { applyTx(t, -1); Object.assign(t, next); applyTx(t, 1); }
-      else { const tx = { id: uid(), created: new Date().toISOString(), ...next }; S.transactions.push(tx); applyTx(tx, 1); }
+      if (t) { applyTx(t, -1); Object.assign(t, next); if (fee) Object.assign(t, { fee, feeCur }); else { delete t.fee; delete t.feeCur; } applyTx(t, 1); }
+      else { const tx = { id: uid(), created: new Date().toISOString(), ...next, ...(fee ? { fee, feeCur } : {}) }; S.transactions.push(tx); applyTx(tx, 1); }
       snapshot(); save(); render();
       const to = S.accounts.find((a) => a.id === v.to), fromA = S.accounts.find((a) => a.id === v.from);
       const msg = `Listo ✓ ${fromA ? `${fromA.name}: ${fmtIn(fromA.balance, fromA.currency)} · ` : ''}${to.name}: ${fmtIn(to.balance, to.currency)}`;
@@ -8842,7 +8877,8 @@ function transferForm(fromId, t = null) {
     },
   });
   // Calcula "lo que llega" y la comparación con el oficial apenas se abre
-  setTimeout(() => $('#dlgForm')?.dispatchEvent(new Event('input')), 0);
+  // (al editar, lo que te llegó ya es real: si le agregás la comisión, se recalcula el tipo de cambio)
+  setTimeout(() => { const f = $('#dlgForm'); if (!f) return; f.dataset.fxLast = t ? 'got' : 'rate'; f.dispatchEvent(new Event('input')); }, 0);
 }
 
 function payCardForm(card) {
