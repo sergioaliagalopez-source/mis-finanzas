@@ -816,6 +816,7 @@
   caso(G17, 'Cuando vuelve a haber saldo, se debita lo pendiente (del mes más viejo)', () => {
     setNow('2027-01-10T12:00:00');
     const a = debito(30, { from: '2026-12' });
+    tx({ type: 'ingreso', date: '2027-01-08', accountId: 'td', amount: 25, category: 'Otros ingresos' }); // (el 5 de diciembre tenía Bs 5)
     eq(feePending(a), ['2026-12', '2027-01'], 'Dos meses pendientes');
     processAccountFees();
     eq(a.balance, 5, 'Alcanzó para uno');
@@ -1083,6 +1084,49 @@
     eq([d.local, d.usd, round2(d.fee)], [1000, 99, 1], 'Compra con comisión de 1 USDT');
     tx.fee = 10; tx.feeCur = 'BOB';
     eq(round2(dollarDeals()[0].fee), 0.99, 'Comisión en Bs pasada a dólares al cambio real');
+  });
+
+  /* ---------------- Seguro de una cuenta: como un fijo ---------------- */
+  const G23 = 'Seguro de la cuenta como fijo';
+  // Banco con seguro de Bs 25 el día 5, desde noviembre (hoy es 15 de noviembre)
+  const conSeguro = (saldo) => { fresh(); const a = S.accounts[0]; a.balance = saldo; a.fee = { name: 'Seguro de la tarjeta', amount: 25, day: 5, from: '2026-11', skip: [] }; return a; };
+  const movS = (id, date, type, amount) => { const t = { id, created: `${date}T10:00:00Z`, type, date, time: '10:00', accountId: 'bs', amount, category: 'Otros gastos', note: id }; S.transactions.push(t); return t; };
+  caso(G23, 'Débito tardío con saldo ese día: lleva la fecha del día de débito', () => {
+    conSeguro(300);
+    processAccountFees();
+    const t = S.transactions.find((x) => x.feeMonth === '2026-11');
+    eq([t.date, t.forMonth ?? null, S.accounts[0].balance], ['2026-11-05', null, 275], 'El 5 de noviembre, sin "factura de"');
+  });
+  caso(G23, 'Sin saldo el día de débito: queda con la fecha en que se pudo debitar', () => {
+    const a = conSeguro(510);
+    movS('sueldo', '2026-11-10', 'ingreso', 500); // el 5 tenía Bs 10
+    processAccountFees();
+    eq(S.transactions.find((x) => x.feeMonth === '2026-11').date, '2026-11-15', 'Hoy');
+    eq(a.balance, 485, 'Saldo');
+  });
+  caso(G23, 'Si después del día de débito el saldo bajó del mínimo, tampoco se pone esa fecha', () => {
+    conSeguro(300);
+    movS('compra', '2026-11-06', 'gasto', 290); movS('cobro', '2026-11-08', 'ingreso', 280); // el 6 quedó en Bs 20
+    processAccountFees();
+    eq(S.transactions.find((x) => x.feeMonth === '2026-11').date, '2026-11-15', 'Hoy (si no, el 6 quedaba en negativo)');
+  });
+  caso(G23, 'Suma al total del mes en Fijos: debitado o por debitar', () => {
+    conSeguro(300);
+    eq([round2(fixMonthStats('2026-11').missUSD), fixMonthStats('2026-11').missN], [2.5, 1], 'Antes de debitarse: falta Bs 25');
+    processAccountFees();
+    const st = fixMonthStats('2026-11');
+    eq([round2(st.out), st.nOut, st.missUSD], [2.5, 1, 0], 'Después: pagado Bs 25');
+    eq(fixMonthStats('2026-12').missUSD, 2.5, 'Diciembre: vas a necesitar Bs 25');
+  });
+  caso(G23, 'Un fijo con el mismo cargo se detecta como repetido', () => {
+    conSeguro(300);
+    S.recurring = [{ id: 'r1', type: 'gasto', name: 'Seguro tarjeta', amount: 26, currency: 'BOB', accountId: 'bs', category: 'Servicios', day: 5 },
+      { id: 'r2', type: 'gasto', name: 'Alquiler', amount: 25, currency: 'BOB', accountId: 'bs', category: 'Vivienda', day: 1 },
+      { id: 'r3', type: 'gasto', name: 'Seguro del auto', amount: 400, currency: 'BOB', accountId: 'bs', category: 'Transporte', day: 1 }];
+    eq(feeDupes().map((x) => x.r.id), ['r1'], 'Sólo el de nombre y monto parecidos');
+    ACTIONS.feeDupeNot('r1|bs');
+    eq(feeDupes().length, 0, '"Son distintos": no vuelve a avisar');
+    eq(S.recurring.length, 3, 'No se borra nada');
   });
 
   // Corre todos los casos con "hoy" fijo y devuelve el resultado de cada uno

@@ -1396,7 +1396,10 @@ function unpauseMonth(r, m) {
    - En su día (o después), si el saldo alcanza (≥ saldo mínimo; por defecto, el monto) se debita solo.
    - Si no alcanza, NO se debita (la cuenta nunca queda en negativo) y queda pendiente hasta que vuelva a haber saldo:
      ahí se debita, del mes más viejo al más nuevo, cada uno a su mes. En una tarjeta de crédito suma a la deuda en su día.
-   - No es un fijo, pero sí se separa de "Hoy podés gastar" ("Cargos de tus cuentas") y figura en Pagos y en la proyección.
+   - No es un fijo, pero sí se separa de "Hoy podés gastar" ("Cargos de tus cuentas") y figura en Pagos, en la proyección,
+     en la lista de Fijos (con su total del mes) y en la tabla de fijos del informe.
+   - Si se debita tarde (no abriste la app ese día) y ese día había saldo, y desde entonces nunca bajó del mínimo,
+     el movimiento lleva la fecha del día de débito (como el banco). Si no, la del día en que se pudo debitar.
    El movimiento tiene id fijo (fee_cuenta_mes): si dos dispositivos lo debitan, al sincronizar queda uno solo. */
 const hasFee = (a) => !!a?.fee && Number(a.fee.amount) > 0 && Number(a.fee.day) >= 1;
 const feeName = (a) => a.fee?.name || 'Seguro de la tarjeta';
@@ -1413,6 +1416,15 @@ function feePending(a, upTo = todayISO()) {
   }
   return out;
 }
+// ¿Desde el día de débito hasta hoy, el saldo (al final de cada día) nunca bajó del mínimo? Entonces se pudo debitar ese día
+function feeFitsSince(a, due) {
+  const by = new Map(), add = (d, x) => by.set(d, (by.get(d) || 0) + x);
+  for (const t of S.transactions) if (t.date > due) for (const [acc, d] of txEffects(t)) if (acc === a) add(t.date, d);
+  for (const x of S.balanceLog || []) if (x.accountId === a.id && x.date > due) add(x.date, a.type === 'credito' ? -x.delta : x.delta);
+  let b = Number(a.balance) || 0, min = b;
+  for (const d of [...by.keys()].sort().reverse()) { b -= by.get(d); min = Math.min(min, b); }
+  return min >= feeMin(a) - 1e-9;
+}
 // Debita lo que corresponda (sólo si hay saldo). Devuelve qué se debitó
 function processAccountFees() {
   const today = todayISO(), done = [];
@@ -1423,12 +1435,15 @@ function processAccountFees() {
       if (a.type !== 'credito' && (Number(a.balance) || 0) < feeMin(a) - 1e-9) break;
       const id = `fee_${a.id}_${m}`;
       if (S.transactions.some((t) => t.id === id)) continue;
+      // Débito tardío: con la fecha de su día si ese día alcanzaba (y nunca dejó de alcanzar); si no, hoy
+      const due = feeDate(a, m), onDue = due < today && (a.type === 'credito' || feeFitsSince(a, due));
+      const date = onDue ? due : today;
       // Queda DESPUÉS de lo último de esa cuenta en el día (ej. el ingreso que hizo que alcance): así el saldo de cada movimiento nunca se ve negativo
-      const mine = S.transactions.filter((t) => (t.accountId === a.id || t.toAccountId === a.id) && t.date === today);
-      const time = [nowTime(), ...mine.map((t) => t.time || '')].sort().pop();
+      const mine = S.transactions.filter((t) => (t.accountId === a.id || t.toAccountId === a.id) && t.date === date);
+      const time = [onDue ? '' : nowTime(), ...mine.map((t) => t.time || '')].sort().pop();
       const created = new Date(Math.max(Date.now(), ...mine.map((t) => Date.parse(t.created) || 0)) + 1).toISOString();
-      const tx = { id, created, type: 'gasto', date: today, time, accountId: a.id, amount: Number(a.fee.amount),
-        category: 'Servicios', note: `${feeName(a)} (${monthLabel(m, 'long')})`, feeAcc: a.id, feeMonth: m, ...(m !== today.slice(0, 7) ? { forMonth: m } : {}) };
+      const tx = { id, created, type: 'gasto', date, time, accountId: a.id, amount: Number(a.fee.amount),
+        category: 'Servicios', note: `${feeName(a)} (${monthLabel(m, 'long')})`, feeAcc: a.id, feeMonth: m, ...(m !== date.slice(0, 7) ? { forMonth: m } : {}) };
       S.transactions.push(tx);
       applyTx(tx, 1);
       done.push(tx.note);
@@ -1444,6 +1459,54 @@ function feeLineHTML(a) {
   return `<div class="small warn-text">${esc(feeName(a))} de ${pend.map((m) => monthName(Number(m.slice(5, 7)))).join(', ').replace(/, ([^,]*)$/, ' y $1')} pendiente: se debita cuando tengas ${fmtIn(feeMin(a), a.currency)}</div>`;
 }
 // Aviso en Inicio: 2 meses o más sin poder debitarse (muchos bancos dan de baja el seguro)
+/* El seguro de cada cuenta en la lista de Fijos (y en su total del mes): debitado, por debitar o sin saldo */
+function feeMonthItems(m) {
+  const today = todayISO(), out = [];
+  for (const a of S.accounts) {
+    if (!hasFee(a) || (a.fee.from || '') > m) continue;
+    const tx = feeTxOf(a, m), due = feeDate(a, m), skip = (a.fee.skip || []).includes(m);
+    out.push({ a, tx, due, usd: tx ? txUSD(tx) : toUSD(a.fee.amount, a.currency), state: tx ? 'paid' : skip ? 'skip' : due < today ? 'late' : 'pend' });
+  }
+  return out;
+}
+function feeRowHTML(x) {
+  const { a } = x;
+  const status = x.state === 'paid' ? `<span class="status good">${icon('check', 14)} Debitado el ${fmtDate(x.tx.date).slice(0, 5)}</span>`
+    : x.state === 'skip' ? '<span class="status neutral">Salteado</span>'
+    : x.state === 'late' ? `<span class="status warning">${a.type === 'credito' ? 'No registrado' : 'Sin saldo: se debita cuando haya'}</span>`
+    : `<span class="status neutral">Se debita solo el día ${a.fee.day}</span>`;
+  return `<div class="list-row act rec-row">
+    <div class="grow"><div class="name">${esc(feeName(a))}</div><div class="meta">Día ${a.fee.day} · ${esc(a.name)} · cargo de la cuenta</div></div>
+    <div class="val"><div class="money">−${fmtIn(x.tx ? x.tx.amount : a.fee.amount, a.currency)}</div></div>
+    ${status}
+    <button class="btn sm ghost icon-only" data-action="editAccount" data-id="${a.id}" title="Editar en la cuenta" aria-label="Editar en la cuenta">${icon('settings', 16)}</button>
+  </div>`;
+}
+function feeBlockHTML(m) {
+  const list = feeMonthItems(m);
+  return list.length ? `<div class="rec-sub">Cargos de tus cuentas</div><div class="list">${list.map(feeRowHTML).join('')}</div>` : '';
+}
+/* ¿Un fijo y el seguro de una cuenta son el mismo cargo? (nombre y monto parecidos: se contaría dos veces) */
+const FEE_KW = /seguro|mantenimiento|cargo|comision/g;
+function feeLooksLike(a, name, amount, currency) {
+  if (!hasFee(a)) return false;
+  const n1 = norm(name || ''), n2 = norm(feeName(a)), kw = n1.match(FEE_KW) || [];
+  if (!n1) return false;
+  const nameLike = n1 === n2 || n1.includes(n2) || n2.includes(n1) || kw.some((w) => n2.includes(w))
+    || (kw.length > 0 && (/tarjeta|cuenta|debito/.test(n1) || n1.includes(norm(a.name))));
+  const u1 = toUSD(Number(amount) || 0, currency), u2 = toUSD(Number(a.fee.amount), a.currency);
+  const [x, y] = u1 != null && u2 != null ? [u1, u2] : currency === a.currency ? [Number(amount) || 0, Number(a.fee.amount)] : [null, null];
+  return nameLike && x > 0 && y > 0 && Math.abs(x - y) <= 0.1 * Math.max(x, y);
+}
+const feeDupes = () => S.recurring.filter((r) => r.type === 'gasto' && repeats(r) && freqOf(r) === 'mensual')
+  .flatMap((r) => S.accounts.filter((a) => !(r.notFee || []).includes(a.id) && feeLooksLike(a, r.name, r.amount, r.currency)).map((a) => ({ r, a })));
+function feeDupeHTML() {
+  return feeDupes().map(({ r, a }) => `<div class="banner"><div>El fijo <b>«${esc(r.name)}»</b> (${fmtIn(r.amount, r.currency)}) parece el mismo cargo que <b>${esc(feeName(a))}</b> de ${esc(a.name)} (${fmtIn(a.fee.amount, a.currency)}, se debita solo). Así se cuenta dos veces. Dejá uno solo:</div>
+    <div class="toolbar" style="margin-top:8px">
+      <button class="btn sm primary" data-action="feeDupeFix" data-id="${r.id}|${a.id}">Quitar el fijo</button>
+      <button class="btn sm" data-action="feeDupeAcc" data-id="${r.id}|${a.id}">Quitar el seguro de la cuenta</button>
+      <button class="btn sm ghost" data-action="feeDupeNot" data-id="${r.id}|${a.id}">Son distintos</button></div></div>`).join('');
+}
 function feeWarnHTML() {
   return S.accounts.filter((a) => feePending(a).length >= 2).map((a) => `<div class="banner">El ${esc(feeName(a).toLowerCase())} de <b>${esc(a.name)}</b> lleva ${feePending(a).length} meses sin poder debitarse por falta de saldo. Muchos bancos lo dan de baja: cargá saldo en la cuenta.</div>`).join('');
 }
@@ -1852,7 +1915,7 @@ function recurringHTML(month) {
     <button class="chip" data-action="addRecurring">Otro…</button></div>`;
   if (!S.recurring.length) {
     return `<div class="empty" style="padding:8px 0 12px">Agregá lo que entra o sale todos los meses (sueldo, alquiler, luz…).
-      La app lo tiene en cuenta para decirte cuánto podés gastar.</div>${presets}`;
+      La app lo tiene en cuenta para decirte cuánto podés gastar.</div>${presets}${feeBlockHTML(month)}`;
   }
   const byType = (list) => [...list].sort((a, b) => (a.type === b.type ? 0 : a.type === 'ingreso' ? -1 : 1));
   // Otro mes: sólo los fijos que correspondían ese mes (o que tuvieron un movimiento)
@@ -1860,15 +1923,19 @@ function recurringHTML(month) {
   const shown = (r) => isCur || S.transactions.some((t) => t.recurringId === r.id && t.date?.startsWith(month)) || (repeats(r) && (!r.startMonth || r.startMonth <= month) && dueIn(r, month));
   const on = byType(S.recurring.filter((r) => repeats(r) && shown(r))), off = byType(S.recurring.filter((r) => !repeats(r) && shown(r)));
   if (!isCur) {
-    return `<div class="list">${[...on, ...off].map((r) => recurringRowHTML(r, month)).join('') || '<div class="empty">No había fijos en este mes.</div>'}</div>`;
+    const fees = feeBlockHTML(month);
+    return `<div class="list">${[...on, ...off].map((r) => recurringRowHTML(r, month)).join('') || (fees ? '' : '<div class="empty">No había fijos en este mes.</div>')}</div>${fees}`;
   }
-  // (los semanales y anuales se pasan a lo que son por mes en promedio)
+  // (los semanales y anuales se pasan a lo que son por mes en promedio; el seguro de las cuentas también sale cada mes)
   const inc = on.filter((r) => r.type === 'ingreso').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
-  const out = on.filter((r) => r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0);
+  const accFees = S.accounts.filter((a) => hasFee(a) && (a.fee.from || '') <= addMonths(month, 1));
+  const out = on.filter((r) => r.type === 'gasto').reduce((s, r) => s + toUSD(monthlyEq(r), r.currency), 0)
+    + accFees.reduce((s, a) => s + toUSD(a.fee.amount, a.currency), 0);
   const avg = on.some((r) => freqOf(r) !== 'mensual');
   return `<div class="list">${on.filter((r) => !isOptional(r)).map((r) => recurringRowHTML(r, month)).join('') || (on.length ? '' : '<div class="empty">Ninguno marcado para repetirse.</div>')}</div>
     ${on.some(isOptional) ? `<div class="rec-sub">Suscripciones</div><div class="list">${on.filter(isOptional).map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
-    ${on.length ? `<div class="small muted" style="margin-top:10px">Cada mes${avg ? ' (en promedio)' : ''}: entran <b class="money">${fmtMoney(inc)}</b>, salen <b class="money">${fmtMoney(out)}</b> → te quedan <b class="money">${fmtMoney(inc - out)}</b>.</div>` : ''}
+    ${feeBlockHTML(month)}
+    ${on.length || accFees.length ? `<div class="small muted" style="margin-top:10px">Cada mes${avg ? ' (en promedio)' : ''}: entran <b class="money">${fmtMoney(inc)}</b>, salen <b class="money">${fmtMoney(out)}</b> → te quedan <b class="money">${fmtMoney(inc - out)}</b>.</div>` : ''}
     ${off.length ? `<div class="rec-sub">Guardados (no se repiten)</div><div class="list">${off.map((r) => recurringRowHTML(r, month)).join('')}</div>` : ''}
     ${on.length || off.length ? helpHTML('La casilla marcada = se repite (cada mes, semana o año). Desmarcala si lo cancelaste: queda guardado y los pagos anteriores no cambian.') : ''}`;
 }
@@ -1945,6 +2012,11 @@ function recurringForm(r, preset = null) {
       if (!(v.amount > 0)) return 'El monto tiene que ser mayor a 0.';
       // Dos fijos con el mismo nombre se confunden entre sí (la app los reconoce por el nombre al registrar)
       if (S.recurring.some((x) => x !== r && x.type === type && norm(x.name) === norm(v.name))) { const w = confirmOnce(`rec|${v.name}`, [`Ya tenés un fijo llamado "${v.name}".`]); if (w) return w; }
+      // El mismo cargo que el seguro de una cuenta (que ya se debita solo): se contaría dos veces
+      if (type === 'gasto' && freq === 'mensual' && (isNew || norm(v.name) !== norm(r.name) || v.amount !== r.amount)) {
+        const fa = S.accounts.find((a) => !(r.notFee || []).includes(a.id) && feeLooksLike(a, v.name, v.amount, v.currency));
+        if (fa) { const w = confirmOnce(`recfee|${v.name}|${fa.id}`, [`Parece el mismo cargo que «${feeName(fa)}» de ${fa.name}, que ya se debita solo: se contaría dos veces.`]); if (w) return w; }
+      }
       // (los mensuales se guardan igual que siempre: sin frecuencia; "Más opciones" cerrado no cambia lo que ya tenía)
       const variable = !sub && type === 'gasto' && freq !== 'semanal' && (v.more ? !!v.variable : !!r.variable);
       const payNext = !sub && type === 'gasto' && freq === 'mensual' && (v.more ? !!v.payNext : !!r.payNext);
@@ -2531,7 +2603,8 @@ function shortcutHTML(view, sub, warn = false) {
 
 function viewFijos() {
   const sug = fixedSuggestions();
-  return `${pagosTabsHTML('fijos')}${sug.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>¿Los hacemos fijos?</h2></div>
+  const hasFix = S.recurring.length || S.accounts.some(hasFee);
+  return `${pagosTabsHTML('fijos')}${feeDupeHTML()}${sug.length ? `<section class="card"><div class="card-head" style="margin-bottom:4px"><h2>¿Los hacemos fijos?</h2></div>
     <div class="small muted" style="margin-bottom:4px">Se repiten todos los meses con un monto parecido.</div>
     <div class="list">${sug.map((s, i) => `<div class="list-row act">
       <div class="grow"><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.category)} · ${s.months.map((m) => monthLabel(m)).join(', ')}</div></div>
@@ -2539,15 +2612,16 @@ function viewFijos() {
       <button class="btn sm primary" data-action="fixSuggest" data-id="${i}">Hacer fijo</button>
       <button class="btn sm ghost icon-only" data-action="fixDismiss" data-id="${i}" title="No sugerir más" aria-label="No sugerir más">${icon('x', 16)}</button></div>`).join('')}</div></section>` : ''}
   <section class="card"><div class="card-head"><span class="muted small">Lo que entra o sale todos los meses</span><button class="btn sm primary" data-action="addRecurring">+ Fijo</button></div>
-    ${S.recurring.length ? fixPeriodHTML() : ''}
+    ${hasFix ? fixPeriodHTML() : ''}
     ${recurringHTML(fixMonthNow())}
-    ${S.recurring.length ? fixHistoryHTML() : ''}</section>`;
+    ${hasFix ? fixHistoryHTML() : ''}</section>`;
 }
 
 // Mes que estás mirando en Fijos (entre el primer mes con fijos y el actual)
 function fixBounds() {
   const cur = currentMonth();
-  const starts = [...S.recurring.map((r) => r.startMonth), ...S.transactions.filter((t) => t.recurringId).map((t) => billMonth(t))].filter(Boolean);
+  const starts = [...S.recurring.map((r) => r.startMonth), ...S.transactions.filter((t) => t.recurringId).map((t) => billMonth(t)),
+    ...S.accounts.filter(hasFee).map((a) => a.fee.from), ...S.transactions.filter((t) => t.feeMonth).map((t) => t.feeMonth)].filter(Boolean);
   // Hasta el mes que viene: para ver qué te toca pagar (y qué empieza) antes de que llegue
   return { min: [cur, ...starts].sort()[0], max: addMonths(cur, 1) };
 }
@@ -2567,7 +2641,10 @@ function fixMonthStats(m) {
   const inc = txs.filter((t) => t.type === 'ingreso').reduce((s, t) => s + txUSD(t), 0);
   const out = txs.filter((t) => t.type === 'gasto').reduce((s, t) => s + txUSD(t), 0);
   const miss = S.recurring.filter((r) => r.type === 'gasto').map((r) => ({ r, usd: toUSD(fixMissing(r, m), r.currency) })).filter((x) => x.usd > 0);
-  return { inc, out, nOut: txs.filter((t) => t.type === 'gasto').length, miss, missUSD: miss.reduce((s, x) => s + x.usd, 0) };
+  // Seguro o cargo mensual de las cuentas: suma a lo pagado (debitado) o a lo que falta (todavía no se debitó)
+  const fees = feeMonthItems(m).filter((x) => x.state !== 'skip'), feePaid = fees.filter((x) => x.tx), feeMiss = fees.filter((x) => !x.tx);
+  return { inc, out: out + feePaid.reduce((s, x) => s + x.usd, 0), nOut: txs.filter((t) => t.type === 'gasto').length + feePaid.length, miss,
+    missN: miss.length + feeMiss.length, missUSD: miss.reduce((s, x) => s + x.usd, 0) + feeMiss.reduce((s, x) => s + x.usd, 0) };
 }
 function fixPeriodHTML() {
   const { min, max } = fixBounds(), m = fixMonthNow(), st = fixMonthStats(m);
@@ -2595,8 +2672,8 @@ function fixHistoryHTML() {
   const rows = [];
   for (let k = max; k >= min && rows.length < 12; k = addMonths(k, -1)) {
     const st = fixMonthStats(k);
-    if (!st.nOut && !st.inc && !st.miss.length) continue;
-    rows.push({ m: k, usd: k > currentMonth() ? st.missUSD : st.out, meta: k > currentMonth() ? `vas a necesitar ${L(st.missUSD)}` : `pagaste ${st.nOut} · entró ${L(st.inc)}`, warn: st.miss.length && k <= currentMonth() ? `${st.miss.length} ${k < currentMonth() ? 'sin registrar' : 'por pagar'}` : '' });
+    if (!st.nOut && !st.inc && !st.missN) continue;
+    rows.push({ m: k, usd: k > currentMonth() ? st.missUSD : st.out, meta: k > currentMonth() ? `vas a necesitar ${L(st.missUSD)}` : `pagaste ${st.nOut} · entró ${L(st.inc)}`, warn: st.missN && k <= currentMonth() ? `${st.missN} ${k < currentMonth() ? 'sin registrar' : 'por pagar'}` : '' });
   }
   return periodListHTML('fix', m, rows, 'pago');
 }
@@ -6494,7 +6571,10 @@ async function buildReport(fromM, toM, onStep) {
   return {
     meses: out, moneda: cur, simbolo: curLabel(cur), tipoCambio: rate(cur), generado: new Date().toLocaleString('es-AR'), primerRegistro: reportMonths().first, revisar: quality,
     cuentas: S.accounts.map((a) => ({ cuenta: a.name, tipo: ACCOUNT_TYPES[a.type]?.label || a.type, moneda: a.currency, saldo: Number(a.balance) || 0, saldoLocal: R2(fromUSD(toUSD(a.balance, a.currency), cur)) })),
-    fijos: S.recurring.map((r) => ({ nombre: r.name, tipo: r.type === 'ingreso' ? 'Ingreso' : 'Gasto', monto: Number(r.amount) || 0, moneda: r.currency, dia: freqText(r), categoria: r.category, seRepite: repeats(r) ? 'Sí' : 'No', seguro: r.type === 'ingreso' ? (isSure(r) ? 'Sí' : 'A veces (el monto real puede variar)') : '' })),
+    fijos: [...S.recurring.map((r) => ({ nombre: r.name, tipo: r.type === 'ingreso' ? 'Ingreso' : 'Gasto', monto: Number(r.amount) || 0, moneda: r.currency, dia: freqText(r), categoria: r.category, seRepite: repeats(r) ? 'Sí' : 'No', seguro: r.type === 'ingreso' ? (isSure(r) ? 'Sí' : 'A veces (el monto real puede variar)') : '' })),
+      // (el seguro o cargo mensual de cada cuenta: se debita solo)
+      ...S.accounts.filter(hasFee).map((a) => ({ nombre: `${feeName(a)} (cargo de ${a.name})`, tipo: 'Gasto', monto: Number(a.fee.amount), moneda: a.currency,
+        dia: `Día ${a.fee.day} (${a.type === 'credito' ? 'se suma a la tarjeta' : 'se debita solo si hay saldo'})`, categoria: 'Servicios', seRepite: 'Sí', seguro: '' }))],
     metas: S.goals.map((g) => ({ meta: g.name, objetivo: Number(g.target) || 0, moneda: g.currency, fecha: g.date || '' })),
     plan: planReport(),
   };
@@ -8551,6 +8631,12 @@ function accountForm(a) {
       if (feeOn && !(Number.isInteger(fDay) && fDay >= 1 && fDay <= 31)) return 'El día de débito tiene que ser un número del 1 al 31.';
       const fee = feeOn ? { name: (v.feeName || '').trim() || 'Seguro de la tarjeta', amount: v.feeAmount, day: fDay, ...(v.feeMin > 0 && v.type !== 'credito' ? { minBal: v.feeMin } : {}),
         from: a.fee?.from || (fDay < new Date().getDate() ? addMonths(currentMonth(), 1) : currentMonth()), skip: a.fee?.skip || [] } : undefined;
+      // Si ya tenés un fijo con el mismo cargo, se contaría dos veces
+      if (fee && (!hasFee(a) || norm(fee.name) !== norm(feeName(a)) || fee.amount !== Number(a.fee.amount))) {
+        const tmp = { ...a, name: v.name, currency: v.currency, fee };
+        const r = S.recurring.find((x) => x.type === 'gasto' && repeats(x) && freqOf(x) === 'mensual' && !(a.id && (x.notFee || []).includes(a.id)) && feeLooksLike(tmp, x.name, x.amount, x.currency));
+        if (r) { const w = confirmOnce(`accfee|${a.id || v.name}|${r.id}`, [`Ya tenés el fijo «${r.name}» (${fmtIn(r.amount, r.currency)}): si es el mismo cargo, se contaría dos veces.`]); if (w) return w; }
+      }
       const changes = {
         fee,
         type: v.type, name: v.name, institution: v.institution, currency: v.currency,
@@ -9186,6 +9272,24 @@ const ACTIONS = {
   },
   addAccount: () => accountForm(),
   editAccount: (id) => accountForm(byId(S.accounts, id)),
+  // Fijo y seguro de cuenta repetidos: dejar uno solo (nada se borra: el fijo queda guardado, los débitos anteriores quedan)
+  feeDupeFix: async (ids) => {
+    const [rid, aid] = String(ids).split('|'), r = byId(S.recurring, rid), a = byId(S.accounts, aid);
+    if (!r || !a) return;
+    if (!(await confirmDlg('Quitar el fijo', `«${esc(r.name)}» deja de repetirse: queda en Guardados y sus pagos anteriores no cambian. ${esc(feeName(a))} de ${esc(a.name)} se sigue debitando solo.`, 'Quitar el fijo'))) return;
+    r.active = false; save(); render(); toast(`${r.name}: guardado, ya no se repite`);
+  },
+  feeDupeAcc: async (ids) => {
+    const [rid, aid] = String(ids).split('|'), r = byId(S.recurring, rid), a = byId(S.accounts, aid);
+    if (!r || !a?.fee) return;
+    if (!(await confirmDlg('Quitar el seguro de la cuenta', `${esc(a.name)} deja de debitar ${esc(feeName(a).toLowerCase())} solo. Los débitos anteriores quedan. El fijo «${esc(r.name)}» sigue igual.`, 'Quitar el seguro'))) return;
+    delete a.fee; save(); render(); toast(`${a.name}: sin seguro automático`);
+  },
+  feeDupeNot: (ids) => {
+    const [rid, aid] = String(ids).split('|'), r = byId(S.recurring, rid);
+    if (!r) return;
+    r.notFee = [...new Set([...(r.notFee || []), aid])]; save(); render();
+  },
   setBalance: (id) => balanceForm(byId(S.accounts, id)),
   payCard: (id) => payCardForm(byId(S.accounts, id)),
   delAccount: async (id) => {
